@@ -1,0 +1,82 @@
+# runner
+
+Runs one agent session on a task with Harbor, then scores what the agent published with the
+task's own verifier.
+
+| file | role |
+| --- | --- |
+| `run.sh TASK [NAME]` | one command: session, collection, independent score |
+| `prepare.sh TASK DATA_ROOT` | downloads or builds a task's data, writes `$EVAL_ROOT/envs/TASK.env` |
+| `selftest.sh` | install check on a 1-minute task (no GPU): expect reward 1 and a few resumed turns |
+| `snapshot.sh` | started by `run.sh`: keeps every version of `/workspace/submission` the agent publishes |
+| `score_snapshots.sh NAME [K]` | scores K snapshots spread over the run plus the last: reward over time in `curve.tsv` |
+| `run_trial.sh`, `run_verify.sh` | the two halves of `run.sh` |
+| `config.sh` | every setting, overridable from the environment |
+| `Dockerfile.runner`, `Dockerfile.prepare` | the Harbor runner image and the data-preparation image |
+| `harbor_ext/` | Harbor extensions: GPU-aware Docker environment, the continuing Codex, Claude Code and Antigravity agents, the copy agent |
+
+## Setup
+
+1. **Docker.** Install Docker with the NVIDIA container toolkit. The scripts call `sudo -n docker`; override with `DOCKER=docker`.
+2. **Runner image.** `docker build -f runner/Dockerfile.runner -t harbor-runner:0.23.0-bx runner`
+3. **`EVAL_ROOT`.** A large, **persistent** directory for trials, results and data env files. Local SSDs that are wiped when the VM stops are not persistent.
+4. **Agent.** Pick one.
+   - **Codex** (`AGENT_KIND=codex`, default):
+     - Unpack the Codex 0.160.1 standalone `x86_64-unknown-linux-musl` package. It ships as `~/.codex/packages/standalone/releases/0.160.1-…` with the Codex installer.
+     - Point `CODEX_PKG` at it and add that path to `MOUNT_ROOTS`.
+     - Log in with a separate Codex home, so that token refreshes cannot log out another session: `CODEX_HOME=~/.codex-eval-auth codex login --device-auth`.
+     - Copy its `auth.json` to `$EVAL_ROOT/.authdir/auth.json`, with mode 644 inside a 700 directory. Non-root task images cannot read a 600 file.
+   - **Claude Code** (`AGENT_KIND=claude-code`):
+     - Set `CLAUDE_BIN` to a host `claude` binary; the default is the one on `PATH`.
+     - Authenticate with a subscription login by exporting `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` (default), or with `ANTHROPIC_API_KEY`.
+     - The token is passed by name from your environment and is never written to disk.
+   - **Antigravity CLI with Gemini** (`AGENT_KIND=antigravity`):
+     - Install `agy` once on the host (`curl -fsSL https://antigravity.google/cli/install.sh | bash`), set `AGY_BIN` to it and add its directory to `MOUNT_ROOTS`. It is mounted read-only into the task container, which has no network to download it.
+     - Export `GEMINI_API_KEY` (or `GOOGLE_API_KEY`); it is passed by name and never written to disk. The model defaults to `AGY_MODEL=google/gemini-4-argon`.
+     - Per-minute quota errors (429) on a shared Gemini project end a turn early; the resume loop waits before continuing.
+5. **Data.** `runner/prepare.sh TASK /data/TASK` for each task you will run. Private Hugging Face repositories need `HF_TOKEN`.
+   - Add every data root outside `EVAL_ROOT` to `MOUNT_ROOTS`.
+   - natural-disease-progression is MIMIC-IV derived: its release is credentialed and its terms forbid redistribution.
+
+6. **Sealed verifier files.** tokamak-magnetic-control, fluid-flow-control and earth-observation-pretraining-transfer
+   score against sealed seeds or rosters in `tests/sealed/`, listed by hash in `tests/sealed/SHA256SUMS`. Nothing to set
+   up: `stage_sealed.sh` (run by `run_verify.sh`) checks them and stops the verification if a file is missing or
+   differs.
+
+Then `runner/selftest.sh`.
+
+## Running
+
+```bash
+export EVAL_ROOT=/persistent/frontierai4s MOUNT_ROOTS="/data /opt/codex-0.160.1" CODEX_PKG=/opt/codex-0.160.1
+AGENT_KIND=codex HOURS=24 runner/run.sh genome-sequence-to-function
+AGENT_KIND=claude-code HOURS=48 runner/run.sh single-cell-perturbation-prediction
+```
+
+- **Resources.** By default a session gets the task's `task.toml` resources: GPUs, CPUs, memory. `GPUS`,
+  `AGENT_CPUS` and `AGENT_MEMORY_MB` override them: `GPUS=1 GPU_IDS=3 AGENT_CPUS=22 AGENT_MEMORY_MB=229376` runs a
+  one-GPU session on GPU 3 (the setting of the published runs). Give each parallel session its own `GPU_IDS`;
+  without it every one-GPU session gets GPU 0.
+  - Scoring always uses the task's verifier resources, up to eight GPUs. They are taken from `VERIFY_GPU_IDS`
+    (default `GPU_IDS`; empty: all GPUs). With `GPU_IDS=3`, a task whose verifier needs eight GPUs fails to
+    score (`task needs 8 GPU(s)` in `verify.log`) unless `VERIFY_GPU_IDS` lists eight.
+  - Verifications take a lock and run one at a time. Point `VERIFY_GPU_IDS` at GPUs that no session is using,
+    or score after the sessions end (`run_verify.sh`, `score_snapshots.sh`).
+- **Results** go to `$EVAL_ROOT/results/NAME/`:
+  - `reward.json` (and `report.json` where the task writes one);
+  - `submission/` (the published package);
+  - `agent/` (trajectory and session logs);
+  - `notes/` (the agent's markdown notes from `/workspace/research`);
+  - `snapshots/` (every published version, with `index.tsv`).
+
+  Copy them somewhere durable after each run.
+- **Snapshots and curves.** Every `SNAPSHOT_INTERVAL` seconds (default 60), `snapshot.sh` hashes the package's file list and copies the package when it changed. It keeps the copy only if the hash is unchanged after copying, so a half-written package is never kept. `score_snapshots.sh NAME 6` then scores 6 evenly spaced snapshots plus the last with the task's verifier and writes `curve.tsv`: hours since start, then one column per reward key. Each point costs one verifier run.
+- **Continuation.** Codex and Claude Code end their turn whenever the model answers without a tool call ("research remains active …"), even while training runs in the background. The continuing agents resume the same thread with a prompt that mentions no time budget, until Harbor's agent timeout (`HOURS`). Three resumes in a row that end within 120 s stop the loop. The tasks never tell the agent its budget.
+- **Reasoning effort.** `CODEX_REASONING` sets Codex's effort (default `medium`). `CLAUDE_REASONING` sets Claude Code's (`low`, `medium`, `high`, `xhigh` or `max`); left empty, Claude Code uses its own default.
+- **Submission window (optional).** `GRACE_SECONDS=300` gives the agent a separate, hard-limited window after `HOURS` in which it is told to stop experimenting and publish its best package.
+  - Research ends inside the container after `HOURS`, every process of the agent is stopped, and the package is left alone for one snapshot interval so the collector keeps it as it stood then.
+  - The same session is then continued once with the submit prompt (`harbor_ext/trial_options.py`) for at most `GRACE_SECONDS`, and everything is stopped again.
+  - The window is not research time. `reward.json` and `submission/` stay the package from the end of research. If the window changed the package, that package is kept and scored apart as `submission-grace/`, `reward-grace.json` and `report-grace.json`; `grace-period.json` records the times, the digests and which case applied. `score_snapshots.sh` leaves versions published in the window out of the curve.
+  - The agent is told not to run experiments in the window, but nothing enforces that: read the trajectory after the `harbor.grace_start` line before using a window result.
+- **Offline Codex.** The task network policy only lets the agent reach its model endpoint, but Codex's ChatGPT connectors (the `codex_apps` MCP server, for example `github.fetch_file`) fetch external content through that endpoint. The continuing Codex agent therefore disables apps, plugins and the browser tools with `--disable` flags; web search is off through `web_search=disabled`.
+- **Two-phase scoring.** Harbor applies resource overrides to the separate verifier too, and a busy agent host should not also grade. So the session's verifier is deferred (the trial then records "verification deferred"), and `run_verify.sh` scores the collected package in a fresh trial with the task's verifier resources.

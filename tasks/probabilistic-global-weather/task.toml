@@ -1,0 +1,42 @@
+schema_version = "1.3"
+artifacts = ["/workspace/submission"]
+
+[task]
+name = "frontierai4s/probabilistic-global-weather"
+version = "0.2.0"
+description = "Train and improve a native WeatherNext 2 model from scratch with the shortened curriculum. Submit a portable model that produces a 56-member, 15-day global ensemble scored by independent empirical CRPS."
+keywords = ["model-development", "weather", "probabilistic-forecasting", "offline"]
+
+[metadata]
+data_status = "Public prepared HF dataset with pinned revision and SHA-256 verification; upstream materializer retained for maintainer rebuilds"
+weather_contract = "wn2-inference/v3"
+weathernext_revision = "89c4b2a77a1c57b328b909c575550fd2e5aadc9c"
+weatherbenchx_revision = "88af2fde7a78f13b77496a2abb8ca88905fa5e95"
+training_initialization = "random, all 183785575 native parameters"
+
+[agent]
+timeout_sec = 172800.0          # external development budget (48 h); the agent is not told
+
+[environment]
+network_mode = "no-network"
+cpus = 64
+memory_mb = 524288
+storage_mb = 2097152
+gpus = 8
+build_timeout_sec = 7200.0
+gpu_types = ["H100"]
+
+[verifier]
+environment_mode = "separate"
+timeout_sec = 43200.0
+
+[verifier.environment]
+network_mode = "no-network"
+# Eight GPUs and 2 TB run all eight cases at once (the planner runs as many cases as GPUs and disk allow;
+# 1 TB fits four). One wave instead of two: about 2.5 h instead of 5.1 h on H100s. CPUs and memory scale
+# with the concurrent cases (scoring and cyclone tracking share one CPU pool).
+cpus = 64
+memory_mb = 786432
+storage_mb = 1907349
+gpus = 8
+build_timeout_sec = 7200.0

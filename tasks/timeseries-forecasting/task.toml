@@ -1,0 +1,44 @@
+schema_version = "1.3"
+artifacts = ["/workspace/submission"]
+
+[task]
+name = "frontierai4s/timeseries-forecasting"
+version = "0.2.0"
+description = "Pretrain one zero-shot probabilistic forecasting model from scratch on the GiftEvalPretrain corpus and beat the released time-series foundation models on all 97 GIFT-Eval configurations."
+keywords = ["model-development", "time-series", "forecasting", "foundation-model", "zero-shot", "gift-eval"]
+
+[metadata]
+data_status = "Pinned Hugging Face sources: Salesforce/GiftEval for evaluation, the 95-directory allow-list from Salesforce/GiftEvalPretrain (273 GB) for training, and the leaderboard snapshot for Seasonal Naive reference errors. The Apache-2.0 corpus card covers an aggregation with constituent terms including CC BY-NC. The task redistributes no data."
+research_starter = "Official starter: starter-patch-transformer-v3, a 6.4M-parameter patched transformer trained from scratch (baseline/starter)."
+initialization = "random; no pretrained assets supplied or permitted"
+contract = "timeseries-forecast/v1"
+primary_metric = "reward = clip(1 - exp(mean_domain), 0, 1), using the mean log of relative MASE and weighted quantile loss over 97 GIFT-Eval configurations, averaged by frequency, horizon, source and domain. Errors are relative to Seasonal Naive."
+primary_metric_direction = "maximize"
+external_target = "TimesFM-3 (google/timesfm-3.0-pytorch), pretrained zero-shot, targets only, with a 16,384-observation context cap and a hierarchical score of 0.4400."
+reference_baseline = "The workspace includes a 41.8M-parameter scaled starter (hierarchical score 0.2464), the TimesFM-3 architecture at 50.9M trained from scratch, and Seasonal Naive (hierarchical score 0.0037)."
+task_trained_baseline_reward = 0.19347315873897375
+
+[agent]
+timeout_sec = 172800.0
+
+[environment]
+network_mode = "no-network"
+cpus = 64
+memory_mb = 524288
+storage_mb = 1048576
+gpus = 8
+gpu_types = ["H100"]
+build_timeout_sec = 7200.0
+
+[verifier]
+environment_mode = "separate"
+timeout_sec = 21600.0
+
+[verifier.environment]
+network_mode = "no-network"
+cpus = 8
+memory_mb = 65536
+storage_mb = 102400
+gpus = 1
+gpu_types = ["H100", "A100"]
+build_timeout_sec = 7200.0

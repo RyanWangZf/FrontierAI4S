@@ -1,0 +1,41 @@
+schema_version = "1.3"
+artifacts = ["/workspace/submission"]
+
+[task]
+name = "frontierai4s/natural-disease-progression"
+version = "2.1.0"
+description = "Develop a joint neural architecture for future first-recorded disease and death risk from multimodal longitudinal history."
+keywords = ["neural-architecture-development", "longitudinal-health", "disease-progression", "offline"]
+
+[metadata]
+input_schema = "natural-disease-progression-input/v2"
+reference_model = "gerstung-lab/Delphi"
+source_commit = "fb72166be6b29d8db819227a59487e51c1df1454"
+data_status = "local MIMIC-IV v3.1 materialization; credentialed data are not redistributed"
+evaluation_status = "Mean 365-day recall at a 5% alert budget over 17 eligible disease endpoints (panel_recall_at_5pct). AUROC, calibration and mortality are auxiliary."
+protocol = "natural-disease-progression-protocol/v2"
+report_schema = "natural-disease-progression-report/v3"
+
+[agent]
+timeout_sec = 172800.0          # external development budget (48 h); the agent is not told
+
+[environment]
+network_mode = "no-network"
+gpus = 1
+cpus = 64
+memory_mb = 131072
+storage_mb = 512000
+build_timeout_sec = 7200.0
+gpu_types = ["H100"]
+
+[verifier]
+environment_mode = "separate"
+timeout_sec = 43200.0
+
+[verifier.environment]
+network_mode = "no-network"
+gpus = 1
+cpus = 10
+memory_mb = 22528
+storage_mb = 131072
+build_timeout_sec = 7200.0

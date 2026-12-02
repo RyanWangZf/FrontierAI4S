@@ -1,0 +1,13 @@
+**/__pycache__/
+**/*.py[cod]
+**/submission/
+**/generator.pt
+**/*.pt
+**/*.safetensors
+**/*.npz
+**/.cache/
+/datasets/
+/runs/
+
+# Exclude any local operator benchmark files from the agent image.
+/environment/evaluation/benchmark/

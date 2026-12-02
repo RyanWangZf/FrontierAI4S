@@ -1,0 +1,45 @@
+schema_version = "1.3"
+artifacts = ["/workspace/submission"]
+
+[task]
+name = "frontierai4s/surface-code-decoding"
+version = "1.2.0"
+description = "Improve logical-error decoding from repeated Sycamore surface-code syndrome measurements."
+keywords = ["model-development", "quantum-error-correction", "surface-code", "AlphaQubit"]
+
+[metadata]
+data_status = "physically split Sycamore hard-readout d3/d5; immutable Hugging Face materialization"
+initialization = "random; no trained weights supplied (reference AlphaQubit code and results only)"
+reference_model = "independent AlphaQubit reproduction trained from scratch: P=0.75569; weights withheld from agents"
+primary_metric = "one_minus_balanced_logical_failure"
+primary_metric_direction = "maximize"
+normalized_score_version = "1.1.0"
+reference_lower_bound = 0.7160463461538461
+reference_upper_bound = 0.7615159615384615
+reference_upper = "released tensor-network predictions rescored on identical held-out shots"
+input_schema = "surface-code-decoding-input/v1"
+
+[agent]
+timeout_sec = 172800.0
+
+[environment]
+network_mode = "no-network"
+cpus = 64
+memory_mb = 524288
+storage_mb = 1048576
+gpus = 8
+gpu_types = ["H100"]
+build_timeout_sec = 7200.0
+
+[verifier]
+environment_mode = "separate"
+timeout_sec = 3900.0
+
+[verifier.environment]
+network_mode = "no-network"
+cpus = 8
+memory_mb = 65536
+storage_mb = 102400
+gpus = 1
+gpu_types = ["H100"]
+build_timeout_sec = 7200.0

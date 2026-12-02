@@ -1,0 +1,613 @@
+diff --git a/src/lemat_genbench/fingerprinting/MATTERGEN-LICENSE b/src/lemat_genbench/fingerprinting/MATTERGEN-LICENSE
+new file mode 100644
+index 0000000..9e841e7
+--- /dev/null
++++ b/src/lemat_genbench/fingerprinting/MATTERGEN-LICENSE
+@@ -0,0 +1,21 @@
++    MIT License
++
++    Copyright (c) Microsoft Corporation.
++
++    Permission is hereby granted, free of charge, to any person obtaining a copy
++    of this software and associated documentation files (the "Software"), to deal
++    in the Software without restriction, including without limitation the rights
++    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++    copies of the Software, and to permit persons to whom the Software is
++    furnished to do so, subject to the following conditions:
++
++    The above copyright notice and this permission notice shall be included in all
++    copies or substantial portions of the Software.
++
++    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++    SOFTWARE
+diff --git a/src/lemat_genbench/fingerprinting/reference_index.py b/src/lemat_genbench/fingerprinting/reference_index.py
+new file mode 100644
+index 0000000..9f50397
+--- /dev/null
++++ b/src/lemat_genbench/fingerprinting/reference_index.py
+@@ -0,0 +1,72 @@
++"""Exact shortlist of ordered LeMat-Bulk structures by reduced stoichiometry.
++
++The index uses the site species used to construct the Structure, not a display formula.
++Build once per pinned dataset view. Disordered queries retain the upstream element-set search.
++"""
++from array import array
++from collections import Counter, defaultdict
++from functools import lru_cache
++from math import gcd
++from pathlib import Path
++import fcntl
++import os
++import sqlite3
++import tempfile
++
++import numpy as np
++from pymatgen.core import Element
++
++
++def stoichiometry(counts):
++    divisor = gcd(*counts.values())
++    if not divisor:
++        return ""
++    return ",".join(f"{s}:{int(n) // divisor}" for s, n in sorted(counts.items()))
++
++
++def query_key(structure):
++    if not structure.is_ordered:
++        return None
++    comp = structure.composition
++    if any(hasattr(species, "oxi_state") for species in comp):
++        return None
++    return stoichiometry({element.symbol: int(n) for element, n in comp.items()})
++
++
++def build_index(dataset):
++    root = Path(os.environ.get("CRYSTALGEN_REFERENCE_INDEX_DIR", tempfile.gettempdir()))
++    root.mkdir(parents=True, exist_ok=True)
++    target = root / f"crystalgen-ordered-sites-v1-{dataset._fingerprint}.sqlite"
++    with target.with_suffix(".lock").open("a") as lock:
++        fcntl.flock(lock, fcntl.LOCK_EX)
++        if target.is_file():
++            return str(target)
++        symbols = {element.symbol for element in Element}
++        groups = defaultdict(lambda: array("I"))
++        i = 0
++        for batch in dataset.select_columns(["species_at_sites"]).iter(batch_size=8192):
++            for sites in batch["species_at_sites"]:
++                counts = Counter(sites)
++                # Include unusual species in every shortlist; the final matcher always decides.
++                key = stoichiometry(counts) if counts.keys() <= symbols else ""
++                groups[key].append(i)
++                i += 1
++        if i != len(dataset):
++            raise RuntimeError("Incomplete LeMat-Bulk reference index")
++        partial = target.with_suffix(f".{os.getpid()}.partial")
++        with sqlite3.connect(partial) as db:
++            db.execute("CREATE TABLE formulas (formula TEXT PRIMARY KEY, row_ids BLOB NOT NULL)")
++            db.executemany("INSERT INTO formulas VALUES (?,?)", (
++                (key, np.asarray(ids, dtype="<u4").tobytes()) for key, ids in groups.items()))
++        partial.replace(target)
++    return str(target)
++
++
++@lru_cache(maxsize=4)
++def _reader(path):
++    return sqlite3.connect(Path(path).as_uri() + "?mode=ro", uri=True)
++
++
++def candidate_rows(path, key):
++    rows = _reader(path).execute("SELECT row_ids FROM formulas WHERE formula IN (?, '')", (key,))
++    return [int(i) for row in rows for i in np.frombuffer(row[0], dtype="<u4")]
+diff --git a/src/lemat_genbench/fingerprinting/substitution.py b/src/lemat_genbench/fingerprinting/substitution.py
+new file mode 100644
+index 0000000..af8572b
+--- /dev/null
++++ b/src/lemat_genbench/fingerprinting/substitution.py
+@@ -0,0 +1,395 @@
++"""CrystalGen uses MatterGen v1.0.3 for equal-composition ordering and the historical dilute
++substitution guard for known parent lattices. The MIT-licensed MatterGen functions are copied
++from Microsoft Corporation. The task keeps its original thresholds. An absent element property never licenses a substitution.
++"""
++
++
++from itertools import combinations
++
++import numpy as np
++from pymatgen.analysis.structure_matcher import (
++    AbstractComparator,
++    OrderDisorderElementComparator,
++    StructureMatcher,
++)
++from pymatgen.core.periodic_table import Element
++from pymatgen.core.structure import Structure
++
++
++# ---- Begin verbatim copy of mattergen/evaluation/utils/structure_matcher.py (v1.0.3, MIT) ----
++class OrderedStructureMatcher(StructureMatcher):
++    def __init__(
++        self,
++        ltol: float = 0.2,
++        stol: float = 0.3,
++        angle_tol: float = 5,
++        primitive_cell: float = True,
++        scale: float = True,
++        attempt_supercell: float = False,
++        allow_subset: float = False,
++        *args,
++        **kwargs,
++    ):
++        super().__init__(
++            ltol=ltol,
++            stol=stol,
++            angle_tol=angle_tol,
++            primitive_cell=primitive_cell,
++            scale=scale,
++            attempt_supercell=attempt_supercell,
++            allow_subset=allow_subset,
++            *args,
++            **kwargs,
++        )
++
++    @property
++    def name(self) -> str:
++        return "OrderedStructureMatcher"
++
++
++class DisorderedStructureMatcher(StructureMatcher):
++    def __init__(
++        self,
++        ltol: float = 0.2,
++        stol: float = 0.3,
++        angle_tol: float = 5.0,
++        primitive_cell: bool = True,
++        scale: bool = True,
++        comparator: AbstractComparator = OrderDisorderElementComparator(),
++        attempt_supercell: bool = True,
++        allow_subset: bool = True,
++        relative_radius_difference_threshold: float = 0.3,
++        electronegativity_difference_threshold: float = 1.0,
++        reduced_formula_atol: float = 1e-2,  # 1e-8 is the default value in pymatgen composition.almost_equals()
++        reduced_formula_rtol: float = 1e-1,  # 1e-1 is the default value in pymatgen composition.almost_equals()
++        *args,
++        **kwargs,
++    ):
++        super().__init__(
++            ltol=ltol,
++            stol=stol,
++            angle_tol=angle_tol,
++            primitive_cell=primitive_cell,
++            allow_subset=allow_subset,
++            attempt_supercell=attempt_supercell,
++            scale=scale,
++            comparator=comparator,
++            *args,
++            **kwargs,
++        )
++        self.relative_radius_difference_threshold = relative_radius_difference_threshold
++        self.electronegativity_difference_threshold = electronegativity_difference_threshold
++        self.ordered_structurematcher = OrderedStructureMatcher(
++            ltol=ltol,
++            stol=stol,
++            angle_tol=angle_tol,
++            primitive_cell=primitive_cell,
++            scale=scale,
++        )
++        self.reduced_formula_atol = reduced_formula_atol
++        self.reduced_formula_rtol = reduced_formula_rtol
++
++    @property
++    def name(self) -> str:
++        return "DisorderedStructureMatcher"
++
++    def fit(self, structure_1: Structure, structure_2: Structure) -> bool:
++        """
++        Returns True if the structures are equivalent, False otherwise.
++        First checks whether the composition of the structures is similar.
++        Then checks whether the structures are ordered or disordered.
++        If both structures are ordered, they are first compared directly,
++        and if they do not match, one of the structures is disordered and compared again.
++        If one of the structures is disordered, the disordered comparer is used directly.
++        The structures are first copied and their oxidation states are removed.
++        """
++        structure_1_nooxi = structure_1.copy().remove_oxidation_states()
++        structure_2_nooxi = structure_2.copy().remove_oxidation_states()
++
++        if structure_1_nooxi == structure_2_nooxi:
++            return True
++
++        if structure_1_nooxi.is_ordered and structure_2_nooxi.is_ordered:
++            # Strict comparison of reduced formulas if one of the structures is disordered
++            if (
++                structure_2_nooxi.composition.reduced_formula
++                != structure_1_nooxi.composition.reduced_formula
++            ):
++                return False
++            # First do the simple comparison, and exit the loop only if a match is found
++            if self.ordered_structurematcher.fit(structure_1_nooxi, structure_2_nooxi):
++                return True
++
++            # Then disorder one of the structures and compare again using the disordered matcher
++            structure_1_nooxi, can_be_disordered_1 = try_make_structure_disordered(
++                structure=structure_1_nooxi,
++                relative_radius_difference_threshold=self.relative_radius_difference_threshold,
++                electronegativity_difference_threshold=self.electronegativity_difference_threshold,
++            )
++            if can_be_disordered_1:
++                return super().fit(structure_1_nooxi, structure_2_nooxi)
++            return False
++
++        # If at least one of the structures is already disordered, use the disordered matcher
++        # Loose comparison of reduced formulas if one of the structures is disordered
++        # We need to use fractional_composition here because otherwise the match fails for
++        # structures with different number of sites (e.g., supercells)
++        if not structure_1_nooxi.composition.fractional_composition.almost_equals(
++            structure_2_nooxi.composition.fractional_composition,
++            atol=self.reduced_formula_atol,
++            rtol=self.reduced_formula_rtol,
++        ):
++            return False
++        return super().fit(structure_1_nooxi, structure_2_nooxi)
++
++
++class DefaultDisorderedStructureMatcher(DisorderedStructureMatcher):
++    """
++    Disordered structure matcher with default parameters. No args or kwargs are passed in order
++    to ensure consistent behavior across all instances.
++    """
++
++    def __init__(self):
++        super().__init__()
++
++
++def get_cliques_out_of_list_of_pairs(pairs: list[list[Element]]) -> list[list[Element]]:
++    # create cliques of elements that can substitute each other
++    cliques: list[list[Element]] = [[]]
++    for pair in pairs:  # Loop over pairs of elements that can substitute each other
++        previously_appended_to_group = None
++        for i, group in enumerate(cliques):
++            # If any of the elements in the pair are already in the group, there are two options
++            if pair[0] in group or pair[1] in group:
++                if previously_appended_to_group is not None:
++                    # Now, if this pair is matching this group but was already matched to another group,
++                    # append the new group to the old group and empty the new group
++                    cliques[previously_appended_to_group].extend(group)
++                    cliques[i] = []
++                else:
++                    # If instead this is the first group that the pair is matched to, append the pair to the group
++                    # and mark this group as the one that the pair was matched to
++                    cliques[i].extend(pair)
++                    previously_appended_to_group = i
++        # If by the end of the loop the pair was not matched to any group, create a new group
++        if previously_appended_to_group is None:
++            cliques.append(pair)
++
++    # Remove empty groups and duplicates within groups
++    return [list(set(group)) for group in cliques if len(group) > 0]
++
++
++def make_structure_disordered(structure: Structure, substitution: list[list[Element]]) -> Structure:
++    """
++    Returns a copy of the structure where the cliques of elements that can substitute each other are replaced by partial occupancies.
++    The partial occupancies are calculated based on the atomic fractions of the elements in the clique.
++    """
++    disordered_structure = structure.copy().remove_oxidation_states()
++    atomic_fractions = {
++        str(species): disordered_structure.composition.get_atomic_fraction(str(species))
++        for species in list(disordered_structure.composition)
++    }
++    for substitution_clique in substitution:
++        these_atomic_fractions = {
++            species: atomic_fractions[str(species)] for species in substitution_clique
++        }
++        total_atomic_fraction = sum(these_atomic_fractions.values())
++        these_atomic_fractions = {
++            species: atomic_fraction / total_atomic_fraction
++            for species, atomic_fraction in these_atomic_fractions.items()
++        }
++        disordered_structure.replace_species(
++            {
++                str(species): "".join(
++                    [
++                        str(species) + str(these_atomic_fractions[species])
++                        for species in substitution_clique
++                    ]
++                )
++                for species in substitution_clique
++            }
++        )
++    return disordered_structure
++
++
++def do_elements_substitute(
++    element_1: Element,
++    element_2: Element,
++    relative_radius_difference_threshold: float = 0.3,
++    electronegativity_difference_threshold: float = 1.0,
++) -> bool:
++    """
++    Returns whether two elements could substitute based on their atomic radius and electronegativity.
++    This is a modified Hume-Rothery rule, where the relative atomic radius difference and the electronegativity difference
++    thresholds are obtained from an analysis carried out on ICSD data.
++    See the revised MatterGen paper for more details.
++    """
++    if element_1 == element_2:
++        return True
++    radii = (element_1.atomic_radius, element_2.atomic_radius)
++    if any(r is None or not np.isfinite(float(r)) or float(r) <= 0 for r in radii):
++        return False
++    electronegativities = (element_1.X, element_2.X)
++    if any(x is None or not np.isfinite(float(x)) for x in electronegativities):
++        return False
++    relative_radius_difference = abs(radii[0] - radii[1]) / np.mean(radii)
++    electronegativity_difference = abs(electronegativities[0] - electronegativities[1])
++    return (relative_radius_difference <= relative_radius_difference_threshold
++            and electronegativity_difference <= electronegativity_difference_threshold)
++
++
++def check_is_disordered(
++    structure: Structure,
++    relative_radius_difference_threshold: float = 0.3,
++    electronegativity_difference_threshold: float = 1.0,
++) -> tuple[bool, list[list[Element]]]:
++    """
++    Function to estimate whether a structure can be thought as an ordered approximation of an alloy.
++    Returns:
++
++    is_disordered: can the structure be thought of as an alloy?
++    substitutional_groups: list of sets of elements that could substitute for each other
++
++    """
++    structure_copy = structure.copy().remove_oxidation_states()
++
++    substitutional_pairs = []
++    for element_1, element_2 in combinations(list(structure_copy.composition), 2):
++        # reduce to string of element
++        if do_elements_substitute(
++            element_1=element_1,
++            element_2=element_2,
++            relative_radius_difference_threshold=relative_radius_difference_threshold,
++            electronegativity_difference_threshold=electronegativity_difference_threshold,
++        ):
++            substitutional_pairs.append([element_1, element_2])
++
++    if len(substitutional_pairs) == 0:
++        return False, [[]]
++
++    substitutional_groups = get_cliques_out_of_list_of_pairs(pairs=substitutional_pairs)
++    return True, substitutional_groups
++
++
++def try_make_structure_disordered(
++    structure: Structure,
++    relative_radius_difference_threshold: float = 0.3,
++    electronegativity_difference_threshold: float = 1.0,
++) -> tuple[Structure, bool]:
++    can_be_disordered, substitution_species = check_is_disordered(
++        structure=structure,
++        relative_radius_difference_threshold=relative_radius_difference_threshold,
++        electronegativity_difference_threshold=electronegativity_difference_threshold,
++    )
++    return (
++        make_structure_disordered(structure, substitution_species)
++        if can_be_disordered
++        else structure,
++        can_be_disordered,
++    )
++# ---- End verbatim copy ----
++
++
++RADIUS_TOLERANCE = 0.3
++ELECTRONEGATIVITY_TOLERANCE = 1.0
++DILUTE_FRACTION = 0.25
++
++
++def substitutable(first: Element, second: Element) -> bool:
++    try:
++        radius = abs(first.atomic_radius - second.atomic_radius) / np.mean(
++            [first.atomic_radius, second.atomic_radius]
++        )
++        return radius <= RADIUS_TOLERANCE and abs(first.X - second.X) <= ELECTRONEGATIVITY_TOLERANCE
++    except (TypeError, ValueError):
++        return False
++
++
++def dissimilarity(first: Element, second: Element) -> float:
++    """Distance within the substitution rule: 0 for identical elements, at most 2 when substitutable."""
++    radius = abs(first.atomic_radius - second.atomic_radius) / np.mean(
++        [first.atomic_radius, second.atomic_radius]
++    )
++    return radius / RADIUS_TOLERANCE + abs(first.X - second.X) / ELECTRONEGATIVITY_TOLERANCE
++
++
++def _dilute_pairs(structure: Structure) -> list[tuple[Element, Element]]:
++    """(host, substituent) pairs where the substituent is dilute, the most similar host first."""
++    composition = structure.composition
++    pairs = []
++    for first, second in combinations(sorted(composition.elements), 2):
++        if not substitutable(first, second):
++            continue
++        for host, guest in ((first, second), (second, first)):
++            share = composition[guest] / (composition[host] + composition[guest])
++            if share <= DILUTE_FRACTION + 1e-9:
++                pairs.append((dissimilarity(host, guest), share, str(host), str(guest), host, guest))
++    return [(host, guest) for *_, host, guest in sorted(pairs, key=lambda item: item[:4])]
++
++
++def dilute_variants(structure: Structure) -> list[Structure]:
++    """Each dilute substituent merged into its host, one pair at a time, then all together."""
++    variants = []
++    for host, guest in _dilute_pairs(structure):
++        variant = structure.copy()
++        variant.replace_species({guest: host})
++        variants.append(variant)
++    merged = canonical(structure)
++    if variants and merged.composition != variants[0].composition:
++        variants.append(merged)
++    return variants
++
++
++def canonical(structure: Structure) -> Structure:
++    """Merge dilute substituents into their hosts until none is left."""
++    current = structure
++    for _ in range(len(structure.composition.elements)):
++        pairs = _dilute_pairs(current)
++        if not pairs:
++            break
++        host, guest = pairs[0]
++        current = current.copy()
++        current.replace_species({guest: host})
++    return current
++
++
++
++def ordered_key(structure: Structure):
++    """Composition key for ordered elemental sites only; fall through to MatterGen otherwise."""
++    if not structure.is_ordered or any(hasattr(species, 'oxi_state') for species in structure.composition):
++        return None
++    return structure.composition.reduced_formula
++
++
++class DisorderAwareMatcher:
++    """MatterGen equivalence plus the task's existing ordered dilute-parent comparison."""
++
++    def __init__(self, matcher):
++        self.matcher = matcher
++        self.disordered_matcher = DefaultDisorderedStructureMatcher()
++        self._prepared = {}
++
++    def __getattr__(self, name):
++        if name == "matcher" or name.startswith("__"):
++            raise AttributeError(name)
++        return getattr(self.matcher, name)
++
++    def _prepare(self, structure):
++        # Only the finite generated set is cached, never millions of database reference objects.
++        key = id(structure)
++        if key not in self._prepared:
++            cand = canonical(structure) if structure.is_ordered else structure
++            self._prepared[key] = (structure, ordered_key(structure), cand, ordered_key(cand))
++        return self._prepared[key]
++
++    def is_equivalent(self, first, second):
++        first, raw_first, parent_first, key_first = self._prepare(first)
++        second, raw_second, parent_second, key_second = self._prepare(second)
++        if raw_first == raw_second or raw_first is None or raw_second is None:
++            if self.disordered_matcher.fit(first, second) or self.matcher.is_equivalent(first, second):
++                return True
++        if parent_first is first and parent_second is second:
++            return False
++        if key_first is None or key_second is None or key_first == key_second:
++            return self.matcher.is_equivalent(parent_first, parent_second)
++        return False
+diff --git a/src/lemat_genbench/metrics/novelty_metric.py b/src/lemat_genbench/metrics/novelty_metric.py
+index 3383b05..94c23a1 100644
+--- a/src/lemat_genbench/metrics/novelty_metric.py
++++ b/src/lemat_genbench/metrics/novelty_metric.py
+@@ -20,6 +20,8 @@ from lemat_genbench.fingerprinting.encode_compositions import (
+     lematbulk_item_to_structure,
+ )
+ from lemat_genbench.fingerprinting.utils import get_fingerprint, get_fingerprinter
++from lemat_genbench.fingerprinting.substitution import DisorderAwareMatcher, dilute_variants
++from lemat_genbench.fingerprinting.reference_index import build_index, candidate_rows, query_key
+ from lemat_genbench.metrics.base import BaseMetric, MetricConfig
+ from lemat_genbench.utils.logging import logger
+
+@@ -136,6 +138,8 @@ class NoveltyMetric(BaseMetric):
+
+         try:
+             self.fingerprinter = get_fingerprinter(self.config.fingerprint_method)
++            if "structure-matcher" in self.config.fingerprint_method.lower():
++                self.fingerprinter = DisorderAwareMatcher(self.fingerprinter)
+         except ValueError as e:
+             raise ValueError(
+                 f"Unknown fingerprint method: {self.config.fingerprint_method}. "
+@@ -219,7 +223,10 @@ class NoveltyMetric(BaseMetric):
+                     ]
+                 )
+
+-                all_compositions = get_all_compositions()
++                # Use the exact same rows for the element-set fallback and the indexed search.
++                dataset = dataset.select(range(len(df))) if len(df) < len(dataset) else dataset
++                dataset_information["ordered_site_index"] = build_index(dataset)
++                all_compositions = get_all_compositions()[:len(df)]
+
+                 dataset_information["dataset_dataframe"] = df
+                 dataset_information["all_compositions"] = all_compositions
+@@ -342,26 +349,30 @@ class NoveltyMetric(BaseMetric):
+
+             else:
+                 # For comparison-based matchers
+-                df_filtered = filter_df(
+-                    dataset_information["dataset_dataframe"],
+-                    dataset_information["all_compositions"],
+-                    structure,
+-                )
+-                dataset_select = dataset_information["dataset"].select(
+-                    dataset_information["dataset_dataframe"].loc[df_filtered.index][
+-                        "index_number"
+-                    ]
++                def known(candidate, original=False):
++                    key = query_key(candidate)
++                    if key is None:
++                        df_filtered = filter_df(
++                            dataset_information["dataset_dataframe"],
++                            dataset_information["all_compositions"],
++                            candidate,
++                        )
++                        rows = df_filtered["index_number"]
++                    else:
++                        rows = candidate_rows(dataset_information["ordered_site_index"], key)
++                    dataset_select = dataset_information["dataset"].select(rows)
++                    for item in tqdm(dataset_select, disable=not verbose):
++                        ref_structure = lematbulk_item_to_structure(item)
++                        if ((original and fingerprinter.disordered_matcher.fit(candidate, ref_structure))
++                                or fingerprinter.matcher.is_equivalent(candidate, ref_structure)):
++                            return True
++                    return False
++
++                # CrystalGen task patch: a dilute substitution of a known compound is not novel
++                # (lemat_genbench.fingerprinting.substitution).
++                is_novel = not known(structure, original=True) and not any(
++                    known(variant) for variant in (dilute_variants(structure) if structure.is_ordered else ())
+                 )
+-                is_equivalent = False
+-
+-                for item in tqdm(dataset_select, disable=not verbose):
+-                    ref_structure = lematbulk_item_to_structure(item)
+-                    _is_equivalent = fingerprinter.is_equivalent(
+-                        structure, ref_structure
+-                    )
+-                    is_equivalent = is_equivalent or _is_equivalent
+-
+-                is_novel = not is_equivalent
+
+             return 1.0 if is_novel else 0.0
+
+diff --git a/src/lemat_genbench/metrics/uniqueness_metric.py b/src/lemat_genbench/metrics/uniqueness_metric.py
+index 545f7de..fa23e98 100644
+--- a/src/lemat_genbench/metrics/uniqueness_metric.py
++++ b/src/lemat_genbench/metrics/uniqueness_metric.py
+@@ -12,6 +12,7 @@ from typing import Any, Dict, List
+ from pymatgen.core import Structure
+ from tqdm import tqdm
+
++from lemat_genbench.fingerprinting.substitution import DisorderAwareMatcher
+ from lemat_genbench.fingerprinting.utils import get_fingerprint, get_fingerprinter
+ from lemat_genbench.metrics.base import BaseMetric, MetricConfig, MetricResult
+ from lemat_genbench.utils.logging import logger
+@@ -93,6 +94,10 @@ class UniquenessMetric(BaseMetric):
+         """Initialize the fingerprinting method."""
+         try:
+             self.fingerprinter = get_fingerprinter(self.config.fingerprint_method)
++            if "structure-matcher" in self.config.fingerprint_method.lower():
++                # CrystalGen task patch: MatterGen's ordered-disordered matcher
++                # (lemat_genbench.fingerprinting.substitution).
++                self.fingerprinter = DisorderAwareMatcher(self.fingerprinter)
+         except ValueError as e:
+             raise ValueError(
+                 f"Unknown fingerprint method: {self.config.fingerprint_method}. "

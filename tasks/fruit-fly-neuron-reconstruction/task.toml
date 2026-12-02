@@ -1,0 +1,37 @@
+schema_version = "1.3"
+artifacts = ["/workspace/submission"]
+
+[task]
+name = "frontierai4s/fruit-fly-neuron-reconstruction"
+version = "0.4.0"
+description = "Train the FFN, SENSE and SHAPE weights of a fixed PATHFINDER-style pipeline that reconstructs fruit-fly neurons from electron microscopy, scored by local sparse nERL."
+keywords = ["model-development", "connectomics", "segmentation", "neuroscience"]
+
+[metadata]
+data_status = "Pinned 14.54 GB prepared MaleCNS v1.0 release on Hugging Face; frozen train/validation/test regions with shared-ID exclusions; private test scores a 512^3 core inside a 1762^3 prediction"
+
+[agent]
+timeout_sec = 172800.0          # external development budget (TASK_STANDARD default); the agent is not told
+
+[environment]
+network_mode = "no-network"
+cpus = 64
+memory_mb = 524288
+storage_mb = 1048576
+gpus = 8
+gpu_types = ["H100"]
+build_timeout_sec = 7200.0
+
+[verifier]
+environment_mode = "separate"
+network_mode = "no-network"
+timeout_sec = 43200.0
+
+[verifier.environment]
+cpus = 64
+memory_mb = 524288
+storage_mb = 409600
+gpus = 8
+gpu_types = ["H100"]
+network_mode = "no-network"
+build_timeout_sec = 7200.0

@@ -1,0 +1,19 @@
+{
+ "schema": "benchmark-score-bounds/v1",
+ "track": "timeseries-forecasting",
+ "metric": "score = reward = clip(1 - exp(mean_domain(mean_source(mean_horizon(0.5 * (log(rel_mase) + log(rel_wql)))))), 0, 1), hierarchical across 7 domains -> 23 sources -> horizon relative to Seasonal Naive (score.py)",
+ "lower": {
+  "reward": 0.0036919698345322383,
+  "what": "Seasonal Naive, replayed under the 16,384-observation context cap",
+  "rationale": "the metric is defined relative to Seasonal Naive, so its own contract replay lands just above zero due to interval widths computed on the 16,384-observation context cap.",
+  "source": "docs/validation/seasonal_naive_replay.json"
+ },
+ "upper": {
+  "reward": 0.44001043721132516,
+  "what": "TimesFM-3 (331M) zero-shot replayed locally under the exact 16,384-observation context cap and targets-only contract",
+  "achievable_by_a_submission": true,
+  "note": "same-contract local receipt (flat_97_skill_diagnostic = 0.4465018139971103). reward.json emits only the primary un-rescaled hierarchical score and reward.",
+  "source": "docs/validation/timesfm3_zero_shot.json"
+ },
+ "note": "Reference metadata only: main_verifier.py emits raw V3/V4 hierarchical score and reward in reward.json without ad-hoc bounds rescaling."
+}

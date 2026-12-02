@@ -1,0 +1,29 @@
+{
+  "schema": "pathfinder-prepared-resource-release/v1",
+  "manifest_sha256": "db319f336b8da8dc8f74cb4cd397bae27d743211b612a9b9653c8f8a26408c30",
+  "files": 722,
+  "bytes": 14537257535,
+  "public_url": "https://huggingface.co/datasets/openssi-dev/frontierai4s-fruit-fly-neuron-reconstruction",
+  "publication_status": "Public immutable Hugging Face release",
+  "source": "MaleCNS v1.0 prepared data and pinned FFN/connectomics/FPS runtime",
+  "development_contains_test_split": false,
+  "predictions_included": false,
+  "model_weights_included": false,
+  "repo_id": "openssi-dev/frontierai4s-fruit-fly-neuron-reconstruction",
+  "revision": "9f0416d10a546316f154dec560b7cf47638c467c",
+  "storage_layout": "blobs/{sha256}",
+  "overlay": {
+    "reason": "point-ops/pathfinder_fps.so rebuilt for sm_86 and sm_90 (H100); the released build is sm_86 only. See upstream/pathfinder/receipts/fps-sm86-sm90-rebuild.json.",
+    "path": "overlay",
+    "files": {
+      "development/runtime/point-ops/pathfinder_fps.so": {
+        "sha256": "34e7c76ca20aed1496697f3707328e76ab7561c6f6ee50f61a28c0c750f575a9",
+        "bytes": 324664
+      },
+      "development/runtime/runtime-manifest.json": {
+        "sha256": "cbf38bcf01b02a5e14d256cd8607e96cf09009218bf42ce3fe40337321821539",
+        "bytes": 36926
+      }
+    }
+  }
+}

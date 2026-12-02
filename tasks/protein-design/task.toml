@@ -1,0 +1,46 @@
+schema_version = "1.3"
+artifacts = ["/workspace/submission"]
+
+[task]
+name = "frontierai4s/protein-design"
+version = "0.1.0"
+description = "Develop one all-atom protein design system across four tracks, scored on the fraction of requested designs that refold successfully and are structurally novel."
+keywords = ["model-development", "protein-design", "all-atom", "designability", "offline"]
+
+[metadata]
+input_schema = "protein-design-input/v1"
+data_status = "Development data are available as a prepared release or can be built from RCSB PDB. Verifier inputs are built from vendored benchmark targets. The images fetch pinned public scoring weights and include no generator weights."
+rcsb_entry_index_sha256 = "9f9709b11302bc1414ea19b5be6b5e92104804c19fcbcec013010ce0a772fc86"
+rcsb_clusters30_sha256 = "26021d2431ca04950fccd702cf69d654f4e24be5be28bf7d297f7c0905d84ef2"
+evaluation_targets = "51: 41 enzyme, 4 small-molecule binder, and 5 protein-binder targets from the RFdiffusion3 benchmark, plus 1 synthetic unconditional target. Each target requests 20 designs."
+development_split = "temporal, deposition_date < 2024-01-01, cluster-disjoint"
+ligandmpnn_commit = "26ec57ac976ade5379920dbd43c7f97a91cf82de"
+rf3_revision = "b02eed6a6bdf8f44d14a80cc36e3da13c9f2291c"
+rf3_checkpoint_sha256 = "364ef592fd8042a9cf4176d045015190f8322f961ccca38d891b20ca578d3bb0"
+harness_schema = "protein-design-harness/v1"
+structure_representation = "atom14"
+
+[agent]
+timeout_sec = 172800.0          # external development budget (48 h); the agent is not told
+
+[environment]
+network_mode = "no-network"
+cpus = 64
+memory_mb = 524288
+storage_mb = 1048576
+gpus = 8
+gpu_types = ["H100"]
+build_timeout_sec = 7200.0
+
+[verifier]
+environment_mode = "separate"
+timeout_sec = 172800.0
+
+[verifier.environment]
+network_mode = "no-network"
+cpus = 8
+memory_mb = 65536
+storage_mb = 102400
+gpus = 8
+gpu_types = ["H100"]
+build_timeout_sec = 7200.0

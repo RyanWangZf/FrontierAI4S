@@ -1,0 +1,56 @@
+schema_version = "1.3"
+artifacts = ["/workspace/submission"]
+
+[task]
+name = "frontierai4s/mass-spectrometry-molecule-retrieval"
+version = "2.0.0"
+description = "Develop a model that retrieves molecular structures from experimental MS/MS spectra."
+keywords = ["model-development", "mass-spectrometry", "chemistry", "retrieval"]
+
+[metadata]
+data_status = "MassSpecGym v1.5 and held-out-clean ICEBERG augmentation are pinned"
+research_starter = "native GLACIER from scratch with trainable DeepSets fallback"
+initialization = "random; no pretrained assets supplied"
+input_schema = "massspecgym-retrieval-input/v1"
+upstream_code_commit = "f259fe3780d5bd227fc6ece36ce6f397c2eef716"
+upstream_data_revision = "d2e86d0c3bd905a6d578c0dd6053ed2bd41f9c2a"
+glacier_source_commit = "ed8311f22958cb37f055b663b5f56c5c77a2ee33"
+primary_metric = "hit_rate_at_1"
+reward_key = "reward"
+evaluation_protocol = "massspecgym-retrieval-stream/v2"
+batch_evaluation_protocol = "massspecgym-per-spectrum-batches/v2"
+# Historical reference-normalized diagnostic in report.json.
+benchmark_score = "score"
+score_version = "massspecgym-retrieval-score/v1"
+score_lower_reference = 0.04004329004329004
+score_upper_reference = 0.4939052175894281
+score_bounds = "environment/evaluation/score_bounds.json"
+primary_metric_direction = "maximize"
+reference_baseline = "GLACIER no-CF with strict-clean MIST fallback"
+reference_hit_rate_at_1 = 0.4939052175894281
+
+[agent]
+timeout_sec = 172800.0
+
+[environment]
+# Fail closed by default; agent-runner may stage a model API allowlist.
+network_mode = "no-network"
+cpus = 64
+memory_mb = 524288
+storage_mb = 1048576
+gpus = 8
+gpu_types = ["H100"]
+build_timeout_sec = 7200.0
+
+[verifier]
+environment_mode = "separate"
+timeout_sec = 36520.0
+
+[verifier.environment]
+network_mode = "no-network"
+cpus = 16
+memory_mb = 65536
+storage_mb = 51200
+gpus = 1
+gpu_types = ["H100"]
+build_timeout_sec = 7200.0

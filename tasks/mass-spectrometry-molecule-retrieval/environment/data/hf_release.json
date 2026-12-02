@@ -1,0 +1,13 @@
+{
+  "schema": "massspecgym-hf-release-pins/v1",
+  "public": {
+    "repo_id": "openssi-dev/frontierai4s-mass-spectrometry-molecule-retrieval",
+    "revision": "aabf1054b4389b4c7346dbd46618a81819f36e3e",
+    "manifest_sha256": "e638ec58b51286bf1cec1ee65e52e75d47485779ceaf354d6728dedb284baadd"
+  },
+  "private": {
+    "repo_id": "openssi-dev/frontierai4s-mass-spectrometry-molecule-retrieval-evaluation",
+    "revision": "b9dce7961309dadafaced28d9a029cd3a1cab419",
+    "manifest_sha256": "13b479504b841c4860d2034719b4066b6bf2bc6cf9747beeb4f099f60b743c76"
+  }
+}

@@ -1,0 +1,45 @@
+schema_version = "1.3"
+artifacts = ["/workspace/submission"]
+
+[task]
+name = "frontierai4s/fluid-flow-control"
+version = "0.7.0"
+description = "Continuously develop one shared closed-loop controller for HydroGym's known flow-control tasks."
+keywords = ["model-development", "autoresearch", "fluid-control", "reinforcement-learning"]
+
+[metadata]
+data_release = "hydrogym-public-research-v2"
+data_budget_bytes = 500000000000
+training_regime = "known-task multi-task RL; not held-out-task or zero-shot evaluation"
+data_env_var = "TASK_DATA_DIR"
+metric_version = "hydrogym-physical-metrics/v1"
+scoring = "10-family equal-weight mean (grouped by case.split('_')[0]) of clipped [-1, 1] signed relative improvement over paired zero control on 26 frozen cases (failed case = -1), clipped to [0, 1]; raw physical metrics and failures also reported"
+
+[agent]
+timeout_sec = 172800.0          # external development budget (TASK_STANDARD default); the agent is not told
+
+[environment]
+network_mode = "no-network"
+cpus = 64
+memory_mb = 1572864
+storage_mb = 1048576
+gpus = 8
+gpu_types = ["H100"]
+build_timeout_sec = 14400.0
+
+[verifier]
+environment_mode = "separate"
+network_mode = "no-network"
+# Replay budget only. Research duration is chosen by the runner. Supports multi-GPU distinct rank binding
+# (e.g. 8xH100 / 2xH100) as well as 1x80GB H100 shared-GPU execution (HYDROGYM_ALLOW_SHARED_GPU=1,
+# mpirun --oversubscribe) across the 26-case blind multi-seed verifier suite.
+timeout_sec = 43200.0
+
+[verifier.environment]
+cpus = 64
+memory_mb = 524288
+storage_mb = 65536
+network_mode = "no-network"
+gpus = 8
+gpu_types = ["H100"]
+build_timeout_sec = 14400.0

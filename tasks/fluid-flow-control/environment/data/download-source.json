@@ -1,0 +1,7 @@
+{
+  "repo_id": "openssi-dev/frontierai4s-fluid-flow-control",
+  "revision": "1065ec988547f32fb471e975e199a8a8714998ca",
+  "path_prefix": "environments",
+  "data_release_id": "hydrogym-public-research-v2",
+  "data_release_sha256": "cabc8b718cdf9b22fcd661b9b3c5f8e452498e1c299b0fc9c7ac1afc22df47d2"
+}

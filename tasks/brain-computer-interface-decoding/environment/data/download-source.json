@@ -1,0 +1,21 @@
+{
+  "public": {
+    "repo_id": "openssi-dev/frontierai4s-brain-computer-interface-decoding",
+    "revision": "1db1e5934da05c9aec0285408e116d9ea4d79b5f",
+    "manifest_sha256": "b89ffd9c31d6bf4c75dbb7d32728552ad7d84a0d16621e08e2f662fcb6bdc405",
+    "tracks": [
+      "ad65",
+      "openbmi",
+      "longitudinal"
+    ]
+  },
+  "controlled": {
+    "repo_id": "AI4Sci-BCI/AI4BCI_private_dataset",
+    "revision": "1672c0343a719761fea07b2590cfe4214000b957",
+    "manifest_sha256": "ab3f17adfaf6ced401918fb45b327d8771cc22f6c5a1dd0aa463298d6a2703a4",
+    "tracks": [
+      "faced",
+      "tuev"
+    ]
+  }
+}

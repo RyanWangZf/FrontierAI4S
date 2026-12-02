@@ -1,0 +1,32 @@
+schema_version = "1.3"
+artifacts = ["/workspace/submission"]
+[task]
+name = "frontierai4s/brain-computer-interface-decoding"
+version = "0.3.0"
+description = "Develop one jointly trained EEG backbone for four subject-disjoint classification tracks."
+keywords = ["model-development", "eeg", "bci", "cross-subject"]
+[metadata]
+data_status = "AD65, OpenBMI and Longitudinal use a pinned public release; TUEV uses a pinned controlled release; checkpoint files are pinned by hash. See environment/data/MATERIALIZE.md."
+initialization = "scratch or task-provided CBraMod and CodeBrain checkpoints"
+score_contract = "mean chance-adjusted balanced accuracy across the four tracks, clipped to [0, 1]"
+[agent]
+timeout_sec = 172800.0
+[environment]
+network_mode = "no-network"
+cpus = 64
+memory_mb = 131072
+storage_mb = 512000
+gpus = 1
+gpu_types = ["H100"]
+build_timeout_sec = 7200.0
+[verifier]
+environment_mode = "separate"
+timeout_sec = 43200.0
+[verifier.environment]
+network_mode = "no-network"
+cpus = 8
+memory_mb = 65536
+storage_mb = 102400
+gpus = 1
+gpu_types = ["H100"]
+build_timeout_sec = 7200.0
