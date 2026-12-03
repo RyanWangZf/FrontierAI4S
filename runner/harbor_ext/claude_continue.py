@@ -18,7 +18,7 @@ import shlex
 
 from harbor.agents.installed.claude_code import ClaudeCode
 
-from harbor_ext import trial_options
+from harbor_ext import budget, trial_options
 
 CONTINUE_PROMPT = (
     "Continue the research. There is no end point: pick up from your research notes and the latest "
@@ -59,4 +59,15 @@ class ContinuingClaudeCode(ClaudeCode):
         return trial_options.with_grace(script, f"printf '%s' {trial_options.quoted_submit_prompt()} | {resume}")
 
     async def exec_as_agent(self, environment, command, *args, **kwargs):
+        if budget.enabled() and "claude " in command and "--print" in command:
+            if _MARKER not in command or "--continue " in command or "--resume " in command:
+                raise budget.AccountingError("unexpected Claude Code command in budget mode")
+            claude = command[command.index(_MARKER):]
+            if " --print " not in claude or "| tee " not in claude:
+                raise budget.AccountingError("unsupported Claude Code output command")
+            resume = (claude.replace(" --print ", " --continue --print ", 1)
+                      .replace("| tee ", "| tee -a ", 1))
+            resumed = 'export PATH="$HOME/.local/bin:$PATH"; printf "%s" ' + shlex.quote(CONTINUE_PROMPT) + " | " + resume
+            command = await budget.wrap(environment, "claude-code", command, resumed, budget.tee_path(command))
+            return await super().exec_as_agent(environment, command, *args, **kwargs)
         return await super().exec_as_agent(environment, self._with_resume_loop(command), *args, **kwargs)

@@ -34,6 +34,23 @@ MOUNT_ROOTS="${MOUNT_ROOTS:-}"
 # GRACE_SECONDS after the research time (HOURS). The package from the end of research stays the
 # result; a package changed in the window is scored apart.
 GRACE_SECONDS="${GRACE_SECONDS:-0}"
+# Optional per-trial list-price-equivalent API budget (Claude Code / Codex only).
+API_BUDGET_USD="${API_BUDGET_USD:-}"
+API_BUDGET_HEADROOM_USD="${API_BUDGET_HEADROOM_USD:-}"
+
+budget_model() {
+  case "$AGENT_KIND" in
+    codex) printf "%s\n" "$CODEX_MODEL" ;;
+    claude-code) printf "%s\n" "$CLAUDE_MODEL" ;;
+    *) printf "%s\n" "$AGY_MODEL" ;;
+  esac
+}
+
+resolve_research_seconds() {
+  python3 "$HARNESS_DIR/harbor_ext/budget.py" resolve "$AGENT_KIND" "$(budget_model)" \
+    "$API_BUDGET_USD" "${1:-}" "$GRACE_SECONDS" "$API_BUDGET_HEADROOM_USD" "$CODEX_VERSION"
+}
+
 # Sealed verifier files (tests/sealed/SHA256SUMS) ship with the tasks; stage_sealed.sh checks them before
 # scoring and takes a missing one from SEALED_DIR when set.
 SEALED_DIR="${SEALED_DIR:-}"

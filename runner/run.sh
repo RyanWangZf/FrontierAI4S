@@ -17,13 +17,21 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; source "$here/config.sh"
 task=$1; name=${2:-$task-$AGENT_KIND-$(date -u +%Y%m%d-%H%M%S)}
-out="$EVAL_ROOT/results/$name"; mkdir -p "$out"; echo "$task" > "$out/task"; echo "$TASKS_DIR" > "$out/tasks_dir"
-echo "[run] $name: $AGENT_KIND on $task for ${HOURS:-24} h (GPUs: ${GPUS:-task})"
-"$here/run_trial.sh" "$name" "$task" "${HOURS:-24}" > "$out/trial.log" 2>&1 &
+research_seconds=$(resolve_research_seconds "${HOURS:-}")
+out="$EVAL_ROOT/results/$name"
+if [ -n "$API_BUDGET_USD" ]; then
+  [[ "$name" =~ ^[a-zA-Z0-9_.-]+$ && "$name" != "." && "$name" != ".." ]] || { echo "Invalid budget trial name" >&2; exit 1; }
+  mkdir -p "$EVAL_ROOT/results"; mkdir "$out" || { echo "Budget trial result name already exists: $name" >&2; exit 1; }
+else
+  mkdir -p "$out"
+fi
+echo "$task" > "$out/task"; echo "$TASKS_DIR" > "$out/tasks_dir"
+echo "[run] $name: $AGENT_KIND on $task (research seconds: ${research_seconds:-unlimited}, API budget: ${API_BUDGET_USD:-unlimited}, GPUs: ${GPUS:-task})"
+"$here/run_trial.sh" "$name" "$task" "${HOURS:-}" > "$out/trial.log" 2>&1 &
 trial_pid=$!
 until $DOCKER ps --format '{{.Names}}' | grep -q "^run-$name$" || ! kill -0 $trial_pid 2>/dev/null; do sleep 5; done
 "$here/snapshot.sh" "$name" "$out" > "$out/snapshot.log" 2>&1 &
-wait $trial_pid || true
+trial_rc=0; wait "$trial_pid" || trial_rc=$?
 wait || true
 echo "[run] $(($(wc -l < "$out/snapshots/index.tsv" 2>/dev/null || echo 1) - 1)) snapshot(s) kept"
 trial="$EVAL_ROOT/trials/$name"
@@ -32,6 +40,11 @@ $DOCKER run --rm -v "$EVAL_ROOT:$EVAL_ROOT" --entrypoint bash "$RUNNER_IMAGE" -c
   if [ -d '$trial/artifacts/workspace/submission' ]; then cp -a '$trial/artifacts/workspace/submission' '$out/submission'; fi
   mkdir -p '$out/notes'; cd '$EVAL_ROOT/research/$name' 2>/dev/null && find . -name '*.md' -size -2M -exec cp --parents {} '$out/notes/' \; || true
   chown -R $(id -u):$(id -g) '$out'"
+if [ -n "$API_BUDGET_USD" ]; then
+  for f in budget.json budget-usage.jsonl; do
+    [ ! -f "$out/agent/$f" ] || cp "$out/agent/$f" "$out/$f"
+  done
+fi
 if [ -f "$out/agent/grace-period.json" ]; then
   echo "[run] submission window: $(python3 "$here/grace_result.py" "$out")"
 fi
@@ -57,3 +70,10 @@ $DOCKER run --rm -v "$EVAL_ROOT:$EVAL_ROOT" --entrypoint bash "$RUNNER_IMAGE" -c
   chown -R $(id -u):$(id -g) '$out'"
 echo "[run] results in $out"; cat "$out/reward.json" 2>/dev/null || echo "[run] no reward; see $out/verify.log"
 if [ -f "$out/reward-grace.json" ]; then echo "[run] submission window (not research time):"; cat "$out/reward-grace.json"; fi
+
+# Score the published package even when budget accounting failed, but never
+# report an invalid or missing ledger as a successful budgeted evaluation.
+if [ -n "$API_BUDGET_USD" ]; then
+  python3 "$here/harbor_ext/budget.py" check "$out/budget.json"
+  [ "$trial_rc" -eq 0 ] || exit "$trial_rc"
+fi
