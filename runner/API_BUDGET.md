@@ -1,0 +1,170 @@
+# API-budget-constrained autoresearch (proposal)
+
+Status: design for implementation; the current runner does not yet support these options.
+
+## Goal
+
+Add a per-trial USD-denominated agent budget to the existing FrontierAI4S runner,
+initially for Claude Code and Codex. Compare agents with the same $200 API-equivalent
+budget, rather than only the same research time. Do not change tasks, instructions,
+GPU allocation, submission contracts, verifiers, or score normalization.
+
+The budget measures cumulative model API usage at a pinned public list-price schedule
+even when the harness authenticates through a subscription. It is not a promise about
+the subscriber's bill. GPU, data preparation, and independent verifier costs are
+excluded. Record authentication mode (not credentials) and the price schedule.
+
+## Interface and termination
+
+Proposed invocation:
+```bash
+AGENT_KIND=claude-code API_BUDGET_USD=200 HOURS=48 GPUS=1 GRACE_SECONDS=0 runner/run.sh TASK
+AGENT_KIND=codex API_BUDGET_USD=200 HOURS=48 GPUS=1 GRACE_SECONDS=0 runner/run.sh TASK
+```
+
+- `API_BUDGET_USD`: optional finite positive decimal. Unset/empty preserves existing
+  behavior, including existing grace behavior. Reject invalid values, unsupported
+  agents, incompatible CLI versions, and unknown prices before invoking the model.
+- `HOURS`: existing independent wall-clock backstop; the first limit reached ends
+  research. Use 48 h and one H100 for the proposed $200 experiment.
+- Initial budget mode requires `GRACE_SECONDS=0`: no extra model spend after the
+  research cutoff. A future reserved submission allowance must be inside the $200.
+- Do not tell the agent the budget or alter its normal research/resume prompts.
+- A budget belongs to a trial, not a CLI invocation. All initial calls, resumed
+  calls, compaction, retry-related billable usage and any allowed child model calls
+  count against it. Never reset on restart, retry or resume; refuse reuse of an
+  existing trial name unless ledger continuity is verified.
+- Use a conservative, documented stop threshold below the nominal budget to absorb
+  in-flight usage and telemetry delay. Record the threshold and actual observed
+  overshoot/undershoot; do not present it as a guaranteed hard cap. No paid calls
+  after a budget stop, including finalization calls. An over-budget run is flagged
+  and not accepted as a valid $200 result. Missing usage is an accounting failure,
+  not zero spend.
+
+## Runner integration
+
+Keep shared configuration in `runner/config.sh`. Validate and propagate the budget
+and pinned price configuration in `runner/run_trial.sh`; check failures directly
+rather than relying on exit status from process substitutions. Keep provider-neutral
+ledger and stopping policy in a new `runner/harbor_ext/budget.py` (or a small module
+with that responsibility). Keep provider-specific accounting/command changes in
+`claude_continue.py` and `codex_continue.py`.
+
+The controller owns cumulative accounting and stop decisions outside the agent's
+writable research workspace, with one isolated ledger per trial. Reuse the existing
+Harbor execution and artifact collection path: stop the active CLI, prevent its
+resume loop, stop remaining research processes, and preserve the last complete
+published submission for independent scoring. Do not stop the entire runner before
+Harbor has collected the artifacts. Check first invocation as well as every resume;
+fail closed if instrumentation cannot attach or stops reporting. Make an explicit
+budget termination distinguishable from an infrastructure/CLI error.
+
+Do not introduce a separate research harness or change the agent's permissions,
+offline endpoint policy, or normal execution semantics for uncapped trials.
+Retain the raw usage events, and do not expose credentials or write them to logs.
+
+### Claude Code
+
+Use the existing print-mode stream-JSON invocation. Add
+`--max-budget-usd <remaining>` to the initial and each continued invocation,
+where remaining = stop threshold minus cumulative spend across this trial.
+A fixed flag of 200 on every resume is incorrect: the native cap is per invocation
+and excludes previously restored costs. It may be exceeded by in-flight calls.
+
+Use result events' `total_cost_usd` as the session cumulative estimate, with
+`modelUsage` and per-step usage for reconciliation. In recent versions (including
+the documented 2.1.319), resumed results restore previous spend; do not blindly
+sum the result totals. Confirm this with fixtures from the installed CLI, including
+budget-error results, compaction and subagents. Deduplicate step usage by message
+identity. Detect nonmonotonic counters, resets, missing result events and crashes;
+recover from trusted usage records if complete, otherwise stop and flag accounting
+incomplete. Prevent another resume on the native budget-limit result, including
+when the shell pipeline masks the CLI's exit status.
+
+Native cap includes subagent spend, but is a client-side estimate. Pin/check the
+effective pricing table and model identities; any discrepancies must be surfaced.
+
+### Codex
+
+Keep `codex exec` and `codex exec resume --last` in the existing Harbor adapter.
+The documented JSONL stream has `turn.completed.usage`, but one exec can make many
+model calls before completing. That event alone cannot bound long-running research.
+
+For the pinned Codex 0.160.1, validate the live rollout JSONL
+(`$CODEX_HOME/sessions/.../rollout-*.jsonl`) `event_msg/token_count` schema, and
+monitor it while the invocation is running (not just between resumes). If the
+pinned binary does not provide reliable live accounting, use its supported
+app-server token-usage notification or fail closed; do not silently fall back
+to end-of-turn-only monitoring. Preserve the existing harness and resume semantics.
+
+Use `total_token_usage` deltas with per-thread identity and persisted baselines;
+do not sum cumulative snapshots or count the final exec summary again. Check
+counter continuity across resume/compaction, and reconcile with the final
+`turn.completed` event. Account for cached and uncached input separately, output
+(including reasoning tokens, without double-counting), and any cache-write or
+other billable fields supported by the pinned version. Price each actual model and
+service tier using a versioned explicit rate table, normalized to USD per million
+tokens. Reject unknown models, price components or unaccounted reroutes. Account
+for every allowed child thread; if not possible, explicitly disable child model
+agents in budget mode and disclose that experimental difference.
+
+On crossing the stop threshold, interrupt the running Codex invocation and block
+all further resumes, even if it was inside a long tool-use turn. Collect final
+usage where possible. Preserve the standard offline feature flags.
+
+### Enforcement boundary
+
+V1 is a telemetry-based, best-effort benchmark budget, not a provider billing
+guarantee or protection against a hostile agent with direct model credentials.
+A strict hard-dollar cap would require a trusted per-trial API gateway that owns
+the upstream credentials, is the only reachable model endpoint, atomically
+reserves worst-case cost before forwarding each request, and reconciles actual
+usage. Do not add that infrastructure to V1 or claim the guarantee; consider it
+separately if exact non-overshoot or adversarial isolation is required. Provider
+monthly spend limits can be an extra billing safeguard, not the benchmark ledger.
+
+## Results
+
+Persist `results/NAME/budget.json` and a timestamped `budget-usage.jsonl` (or
+equivalent) with the final artifacts, including:
+- trial ID, harness/version, model(s), auth mode, pricing version/source;
+- requested budget, effective stop threshold, cumulative estimated USD, remaining
+  budget, overshoot, and raw/normalized token categories;
+- timestamps, per-call or per-thread accounting identity, stop reason
+  (`api_budget`, `time_limit`, `agent_exit`, `accounting_error`,
+  `infrastructure_error`), accounting completeness and budget validity.
+
+Keep `reward.json`, snapshots, and the verifier pipeline unchanged. A stopped
+trial still scores the last complete published submission. No package or missing
+usage remains an explicit failure; do not fabricate a reward or valid cost.
+A later leaderboard can plot reward versus cumulative USD using the usage ledger
+and existing snapshot times; no leaderboard changes in this PR.
+
+## Acceptance
+
+1. Offline tests for configuration and exact ledger arithmetic, cached input,
+   reasoning-token non-double-counting, repeated cumulative events, resumes,
+   compaction, subagent behavior, malformed/truncated logs, unknown pricing,
+   partial/missing usage, and trial isolation.
+2. Mock a long active invocation: the controller observes the threshold before
+   exec completion, stops it, blocks subsequent resumes, preserves the last
+   submission, and still invokes normal collection and verification.
+3. Verify uncapped runs produce their original commands and behavior, including
+   grace. Reject unsupported budgeted setups before paid calls.
+4. Run the existing GPU-free `runner/selftest.sh` with each harness and a small
+   budget (e.g. $0.25–$1 selected to allow the fixture to publish before cutoff).
+   Also run a deterministic forced cutoff and confirm the expected stop reason,
+   no later model invocation, complete accounting, and reward 1 when a package
+   exists. Record real CLI versions and usage logs; no full 20-task experiment.
+5. Document remaining telemetry delay and any observed overshoot. If a live test
+   cannot demonstrate reliable accounting, keep the budget feature unaccepted
+   rather than calling it a hard cap.
+
+## References
+
+- [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference)
+- [Claude Agent SDK cost tracking](https://code.claude.com/docs/en/agent-sdk/cost-tracking)
+- [Codex non-interactive JSONL mode](https://learn.chatgpt.com/docs/non-interactive-mode)
+- [Codex app-server protocol](https://learn.chatgpt.com/docs/app-server)
+- [Codex token accounting notes](https://github.com/openai/symphony/blob/main/elixir/docs/token_accounting.md)
+- [OpenAI API spend settings and enforcement delay](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform)
