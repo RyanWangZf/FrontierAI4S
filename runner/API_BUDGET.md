@@ -1,4 +1,4 @@
-# API-budget-constrained autoresearch (proposal)
+# Cost-budget-constrained autoresearch
 
 Status: implementation in this PR; offline tests included, live pinned-harness
 smoke tests still required before treating $200 runs as validated.
@@ -6,44 +6,59 @@ smoke tests still required before treating $200 runs as validated.
 ## Goal
 
 Add a per-trial USD-denominated agent budget to the existing FrontierAI4S runner,
-initially for Claude Code and Codex. Compare agents with the same $200 API-equivalent
-budget, rather than only the same research time. Do not change tasks, instructions,
-GPU allocation, submission contracts, verifiers, or score normalization.
+initially for Claude Code and Codex. The recommended $200 experiment compares
+agents at the same **total research cost**, including API inference and one H100
+rental, so an agent cannot treat local brute-force experiments as free compute.
+Do not change tasks, instructions, GPU allocation, submission contracts,
+verifiers, or score normalization.
 
-The budget measures cumulative model API usage at a pinned public list-price schedule
-even when the harness authenticates through a subscription. It is not a promise about
-the subscriber's bill. GPU, data preparation, and independent verifier costs are
-excluded. Keep the existing one-H100-per-trial experimental setup unchanged;
-no GPU-hour accounting, limit, or combined GPU/API cost metric in this PR. Record authentication mode (not credentials) and the price schedule.
+    total_cost(t) = API_equivalent_cost(t) + H100_hourly_rate * elapsed_research_hours
+
+API usage is priced at a pinned public list-price schedule even under subscription
+auth. GPU time is the allocated wall clock, NOT measured GPU utilization: waiting,
+LLM inference, CPU-only experiments, and idle time all count. Charge from the
+budget supervisor's start until research processes have stopped, excluding
+preparation, setup outside the supervisor, artifact collection, and the independent
+verifier. The default rate is a fixed benchmark convention of $2.50/H100-hour,
+not a live quote or an actual cloud bill. Use the same rate and physical H100
+type across compared runs; the runner validates GPUS=1 but the operator must
+provide an H100. No separate GPU-hour ceiling or GPU allocation change is needed.
+Record authentication mode (not credentials), cost convention and price schedule.
+The previous API-only mode remains available for ablations and GPU-free smoke tests.
 
 ## Interface and termination
 
 Proposed invocation:
 ```bash
-AGENT_KIND=claude-code API_BUDGET_USD=200 GPUS=1 runner/run.sh TASK
+AGENT_KIND=claude-code TOTAL_BUDGET_USD=200 GPUS=1 runner/run.sh TASK
+AGENT_KIND=codex TOTAL_BUDGET_USD=200 GPUS=1 runner/run.sh TASK
+# API-only ablation:
 AGENT_KIND=codex API_BUDGET_USD=200 GPUS=1 runner/run.sh TASK
 ```
 
-- `API_BUDGET_USD`: optional finite positive decimal. Unset/empty preserves existing
-  behavior, including existing grace behavior. Reject invalid values, unsupported
-  agents, incompatible CLI versions, and unknown prices before invoking the model.
+- `TOTAL_BUDGET_USD`: optional finite positive decimal, includes API and GPU rent.
+  Requires GPUS=1. `GPU_HOURLY_RATE_USD` defaults to 2.50 in this mode; it must
+  be finite and positive. `TOTAL_BUDGET_HEADROOM_USD` overrides the 5% reserve.
+- `API_BUDGET_USD`: optional API-only constraint, mutually exclusive with total
+  mode. Unset both budgets to preserve existing behavior, including grace.
+  Reject invalid values, unsupported agents, incompatible CLI versions, and
+  unknown prices before invoking the model.
 - `HOURS`: optional independent wall-clock constraint. If a budget is set and HOURS
   is unset/empty, run without a research wall-clock limit; do not inject the legacy
   24 h default. If both are explicitly set, stop at the first limit reached. If
   neither is set, preserve the legacy 24 h default. Explicit HOURS must be finite
-  and positive. The proposed $200 experiment is cost-only, with one H100 per trial.
-- Supported modes: time-only (HOURS=48), cost-only (API_BUDGET_USD=200), and joint
-  (both explicitly set). In cost-only mode ensure Harbor does not silently apply
+  and positive. The proposed $200 experiment is total-cost-only, with one H100.
+- Supported modes: time-only (HOURS=48), API-only, total-cost-only, and either
+  cost mode with an explicitly specified time limit. In cost-only mode ensure Harbor does not silently apply
   its task or default agent timeout: inspect the pinned 0.23.0 timeout path and
   explicitly disable/bypass the research deadline as needed. Do not replace it
   with a large finite magic timeout. Setup/verifier timeouts and infrastructure
   failure detection are separate and remain in place. If the pinned runner cannot
   implement this safely, fail before paid calls rather than silently time-cap it.
-  A long local experiment can outlast other agents; record elapsed wall time as
-  ordinary run metadata. GPU allocation remains one H100 per trial for this
-  experiment; GPU-hours, GPU cost accounting, and GPU-hour constraints are out
-  of scope. Do not force spending the entire budget
-  on a failed or stalled run.
+  Charge GPU rent continuously during research, including when there are no
+  API events. At $2.50/hour the theoretical upper bound is 80 hours before any
+  API cost or headroom; no independent wall-clock limit is necessary. Do not
+  force spending the entire budget on a failed or stalled run.
 - Initial budget mode requires `GRACE_SECONDS=0`: no extra model spend after the
   research cutoff. A future reserved submission allowance must be inside the $200.
 - Do not tell the agent the budget or alter its normal research/resume prompts.
@@ -52,7 +67,8 @@ AGENT_KIND=codex API_BUDGET_USD=200 GPUS=1 runner/run.sh TASK
   count against it. Never reset on restart, retry or resume; refuse reuse of an
   existing trial name unless ledger continuity is verified.
 - Use a conservative, documented stop threshold below the nominal budget (5%
-  by default, configurable with `API_BUDGET_HEADROOM_USD`) to absorb
+  by default, configurable with `API_BUDGET_HEADROOM_USD` or
+  `TOTAL_BUDGET_HEADROOM_USD`) to absorb
   in-flight usage and telemetry delay. Record the threshold and actual observed
   overshoot/undershoot; do not present it as a guaranteed hard cap. No paid calls
   after a budget stop, including finalization calls. An over-budget run is flagged
@@ -109,6 +125,22 @@ when the shell pipeline masks the CLI's exit status.
 Native cap includes subagent spend, but is a client-side estimate. Pin/check the
 effective pricing table and model identities; any discrepancies must be surfaced.
 
+Total-cost mode also enables `--include-partial-messages`. The assistant-block
+output token counts are placeholders; instead, meter raw `message_start` and
+cumulative `message_delta` usage and deduplicate by message ID. Price standard
+input, output, cache reads, 5m/1h cache writes, and applicable US residency
+premium using the pinned Anthropic table. If cache write TTL is unavailable,
+conservatively use the 1h rate. At each native result replace the provisional
+stream estimate with the cumulative native total (not add both). The runner
+checks the sum of live API and elapsed GPU rent during the current invocation;
+the native cap alone is insufficient because remaining GPU rent changes.
+Disable Claude child model agents and fast mode in total mode because raw
+stream events do not include child token deltas. If an interrupted invocation
+has no native result, a complete observed raw stream may be used as an
+unreconciled estimate, explicitly flagged. An unfinished or missing stream
+invalidates accounting. Hidden compaction or in-flight billing may still be
+unobserved; this is best-effort, not an exact billing cap.
+
 ### Codex
 
 Keep `codex exec` and `codex exec resume --last` in the existing Harbor adapter.
@@ -158,10 +190,11 @@ equivalent) with the final artifacts, including:
 - trial ID, harness/version, model(s), auth mode, pricing version/source;
 - requested budget, effective stop threshold, cumulative estimated USD, remaining
   budget, overshoot, and raw/normalized token categories; nullable wall-clock
-  limit, constraint mode and actual elapsed research time; keep the existing GPU
-  allocation metadata unchanged; no new GPU-hour fields;
+  limit, constraint mode, actual elapsed research time, API and GPU cost
+  subtotals, total estimated cost, allocated GPU hours and fixed hourly rate;
+  GPU-only clock checkpoints in the ledger even during long tool calls;
 - timestamps, per-call or per-thread accounting identity, stop reason
-  (`api_budget`, `time_limit`, `agent_exit`, `accounting_error`,
+  (`api_budget`, `total_budget`, `time_limit`, `agent_exit`, `accounting_error`,
   `infrastructure_error`), accounting completeness and estimated budget validity; an explicit
   inflight_usage_uncertain flag when a running invocation was interrupted.
   Completeness means emitted events were parsed and reconciled (if a final
@@ -185,15 +218,20 @@ and existing snapshot times; no leaderboard changes in this PR.
    submission, and still invokes normal collection and verification.
 3. Verify uncapped runs produce their original commands and behavior, including
    grace and the legacy 24 h default when neither constraint is configured.
-   Verify cost-only runs have no hidden research timeout, joint runs stop at either
-   limit, and direct `run_trial.sh` invocation resolves constraints consistently.
+   Verify cost-only runs have no hidden research timeout, either cost mode with
+   HOURS stops at the first limit, and direct `run_trial.sh` invocation resolves
+   constraints consistently. Mock a long tool call with constant API spend and
+   ensure the increasing GPU rent triggers total-budget cutoff for both harnesses.
    Reject invalid constraints and unsupported budgeted setups before paid calls.
 4. Run the existing GPU-free `runner/selftest.sh` with each harness and a small
    budget (e.g. $0.25–$1 selected to allow the fixture to publish before cutoff).
    Explicitly test cost-only mode rather than inheriting selftest.sh's default HOURS.
    Also run a deterministic forced cutoff and confirm the expected stop reason,
    no later model invocation, complete accounting, and reward 1 when a package
-   exists. Record real CLI versions and usage logs; no full 20-task experiment.
+   exists. Then run a real one-H100 task under a modest total budget for each
+   harness; verify the clock, combined cutoff, preserved submission and verifier
+   outcome. The GPU-free selftest intentionally covers API-only, not GPU rent.
+   Record real CLI versions and usage logs; no full 20-task experiment.
 5. Document remaining telemetry delay and any observed overshoot. If a live test
    cannot demonstrate reliable accounting, keep the budget feature unaccepted
    rather than calling it a hard cap.
@@ -202,6 +240,8 @@ and existing snapshot times; no leaderboard changes in this PR.
 
 - [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference)
 - [Claude Agent SDK cost tracking](https://code.claude.com/docs/en/agent-sdk/cost-tracking)
+- [Claude raw streaming events](https://code.claude.com/docs/en/agent-sdk/streaming-output)
+- [Anthropic model prices](https://platform.claude.com/docs/en/about-claude/pricing?v=20261011)
 - [Codex non-interactive JSONL mode](https://learn.chatgpt.com/docs/non-interactive-mode)
 - [Codex app-server protocol](https://learn.chatgpt.com/docs/app-server)
 - [Codex token accounting notes](https://github.com/openai/symphony/blob/main/elixir/docs/token_accounting.md)

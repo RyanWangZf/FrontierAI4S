@@ -30,6 +30,49 @@ def cfg(directory, kind="codex", limit="1", seconds=""):
 
 
 class AccountingTests(unittest.TestCase):
+    def test_total_budget_config_and_clock(self):
+        model = "openai/gpt-6.1-sol"
+        self.assertEqual(budget.resolve_budget("codex", model, "", "", total="200", gpus="1"),
+                         (Decimal(200), Decimal(10), None, Decimal("2.50")))
+        for api, rate, gpus in (("200", "2.5", "1"), ("", "0", "1"), ("", "nan", "1"),
+                                ("", "2.5", "2"), ("", "2.5", "task")):
+            with self.subTest(api=api, rate=rate, gpus=gpus), self.assertRaises(budget.AccountingError):
+                budget.resolve_budget("codex", model, api, "", total="200", gpu_rate=rate, gpus=gpus)
+        with tempfile.TemporaryDirectory() as tmp:
+            c = dict(cfg(tmp, limit="200"), budget_kind="total", gpus="1", gpu_rate="2.50")
+            ledger = budget.Ledger(c, tmp)
+            ledger.cost = Decimal("100")
+            self.assertEqual(ledger.gpu_cost(144000), Decimal(100))
+            self.assertEqual(ledger.total_cost(144000), Decimal(200))
+            self.assertEqual(ledger.budget_reason, "total_budget")
+
+    def test_claude_stream_price_and_native_reconciliation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            c = dict(cfg(tmp, "claude-code"), budget_kind="total", gpus="1", gpu_rate="2.50")
+            ledger = budget.Ledger(c, tmp)
+            meter = budget.ClaudeMeter(ledger, c["output"])
+            meter.begin()
+            u = dict(input_tokens=100000, output_tokens=0, cache_read_input_tokens=0,
+                     cache_creation_input_tokens=0)
+            def event(typ, **kw):
+                meter.stream_event(dict(event=dict(type=typ, **kw)))
+            event("message_start", message=dict(id="msg_1",model="claude-opus-5-5",usage=u))
+            event("message_delta", usage={"output_tokens":25000})
+            event("message_delta", usage={"output_tokens":25000})
+            event("message_stop")
+            self.assertEqual(ledger.provisional, Decimal(".90"))
+            self.assertEqual(meter.stream_completed, 1)
+            Path(c["output"]).write_text(json.dumps(dict(type="result", session_id="s",
+                total_cost_usd=0.91, modelUsage={"mock":{"costUSD":0.91,"costBasis":"list"}}))+"\n")
+            self.assertFalse(meter.finish())
+            self.assertEqual(ledger.cost, Decimal(".91"))
+            self.assertEqual(ledger.provisional, 0)
+            self.assertTrue(ledger.native_reconciled)
+        u = dict(input_tokens=100000, output_tokens=10000, cache_read_input_tokens=100000,
+                 cache_creation_input_tokens=100000,
+                 cache_creation={"ephemeral_5m_input_tokens":50000,"ephemeral_1h_input_tokens":50000})
+        self.assertEqual(budget.claude_stream_cost("claude-opus-5-5", u), Decimal("1.27"))
+
     def test_constraints(self):
         model = "openai/gpt-6.1-sol"
         self.assertEqual(budget.constraints("codex", model, "", "")[2], 86400)
@@ -129,10 +172,11 @@ class RunnerShellTests(unittest.TestCase):
             env = dict(os.environ, EVAL_ROOT=tmp, DOCKER=str(docker), AGENT_KIND="codex",
                        CODEX_MODEL="openai/gpt-6.1-sol", CODEX_VERSION="0.160.1",
                        API_BUDGET_USD="", API_BUDGET_HEADROOM_USD="", HOURS="",
+                       TOTAL_BUDGET_USD="", TOTAL_BUDGET_HEADROOM_USD="", GPU_HOURLY_RATE_USD="",
                        GRACE_SECONDS="0", GPUS="1")
-            def run(name, limit="", hours=""):
+            def run(name, limit="", hours="", total=""):
                 result = subprocess.run(["bash", str(RUNNER/"run_trial.sh"), name, "mock", hours],
-                    env=dict(env, API_BUDGET_USD=limit), text=True, capture_output=True, check=True)
+                    env=dict(env, API_BUDGET_USD=limit, TOTAL_BUDGET_USD=total), text=True, capture_output=True, check=True)
                 return json.loads(result.stdout)
             args = run("time")
             self.assertEqual(args[args.index("--agent-timeout")+1], "86400")
@@ -145,6 +189,12 @@ class RunnerShellTests(unittest.TestCase):
             args = run("joint", "200", "48")
             self.assertNotIn("--agent-timeout", args)
             self.assertIn("HARBOR_BUDGET_SECONDS=172800", args)
+            args = run("total", total="200")
+            self.assertNotIn("--agent-timeout", args)
+            self.assertIn("HARBOR_TOTAL_BUDGET_USD=200", args)
+            self.assertIn("HARBOR_GPU_HOURLY_RATE_USD=2.50", args)
+            self.assertIn("HARBOR_BUDGET_GPUS=1", args)
+            self.assertIn("HARBOR_BUDGET_SECONDS=", args)
             result = subprocess.run(["bash", str(RUNNER/"run_trial.sh"), "cost", "mock"],
                     env=dict(env, API_BUDGET_USD="200"), text=True, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
@@ -163,6 +213,16 @@ n = len(calls.read_text().splitlines())+1 if calls.exists() else 1
 with calls.open("a") as f:
     f.write(json.dumps(sys.argv[1:])+"\n")
 if kind == "claude":
+    if os.environ.get("FAKE_STREAM"):
+        def event(typ, **kw):
+            print(json.dumps(dict(type="stream_event", event=dict(type=typ, **kw))),flush=True)
+        event("message_start",message=dict(id="msg_mock",model="claude-opus-5-5",
+              usage=dict(input_tokens=100000, output_tokens=0,cache_read_input_tokens=0,cache_creation_input_tokens=0)))
+        event("message_delta",usage=dict(output_tokens=20000))
+        event("message_stop")
+        (root/"submission").write_text("published")
+        time.sleep(60)
+        sys.exit(0)
     cost = [0.30, 0.80, float(os.environ.get("FAKE_FINAL", "0.96"))][min(n-1,2)]
     if os.environ.get("FAKE_MISSING"):
         sys.exit(1)
@@ -193,10 +253,12 @@ else:
 
 @unittest.skipUnless(sys.platform == "linux", "Linux process supervision")
 class SupervisorTests(unittest.TestCase):
-    def run_case(self, kind, *, seconds="", extra=None):
+    def run_case(self, kind, *, seconds="", extra=None, gpu_rate=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             c = cfg(tmp, kind, seconds=seconds)
+            if gpu_rate is not None:
+                c.update(budget_kind="total", gpus="1", gpu_rate=gpu_rate, headroom=".15")
             binary = "codex" if kind == "codex" else "claude"
             path = root/binary
             path.write_text("#!"+sys.executable+"\n"+FAKE)
@@ -249,6 +311,34 @@ class SupervisorTests(unittest.TestCase):
         self.assertTrue(report["inflight_usage_uncertain"])
         self.assertEqual(len(calls), 1)
         self.assertEqual(len(ledger), 1)
+        self.assertTrue(published)
+
+    def test_total_cost_stops_codex_with_constant_api_usage(self):
+        result, report, calls, ledger, published = self.run_case("codex", gpu_rate="72",
+                                                               extra={"FAKE_OUTPUT":"80000"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(report["stop_reason"], "total_budget")
+        self.assertEqual(report["api_cost_usd"], .8)
+        self.assertGreater(report["gpu_cost_usd"], 0)
+        self.assertGreaterEqual(report["total_cost_usd"], .85)
+        self.assertLess(report["total_cost_usd"], 1)
+        self.assertAlmostEqual(report["gpu_cost_usd"], report["gpu_hours"]*72, places=6)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(published)
+
+    def test_total_cost_stops_claude_live_stream(self):
+        result, report, calls, ledger, published = self.run_case("claude-code", gpu_rate="36",
+                                                               extra={"FAKE_STREAM":"1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(report["stop_reason"], "total_budget")
+        self.assertEqual(report["api_cost_usd"], .8)
+        self.assertGreaterEqual(report["total_cost_usd"], .85)
+        self.assertGreater(report["gpu_cost_usd"], 0)
+        self.assertLess(report["total_cost_usd"], 1)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--include-partial-messages", calls[0])
+        self.assertFalse(report["native_api_cost_reconciled"])
+        self.assertTrue(report["inflight_usage_uncertain"])
         self.assertTrue(published)
 
     def test_joint_time_limit(self):
