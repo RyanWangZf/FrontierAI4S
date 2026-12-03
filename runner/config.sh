@@ -37,6 +37,11 @@ GRACE_SECONDS="${GRACE_SECONDS:-0}"
 # Optional per-trial list-price-equivalent API budget (Claude Code / Codex only).
 API_BUDGET_USD="${API_BUDGET_USD:-}"
 API_BUDGET_HEADROOM_USD="${API_BUDGET_HEADROOM_USD:-}"
+# Total research budget (API + allocated GPU wall time); mutually exclusive with API-only mode.
+TOTAL_BUDGET_USD="${TOTAL_BUDGET_USD:-}"
+TOTAL_BUDGET_HEADROOM_USD="${TOTAL_BUDGET_HEADROOM_USD:-}"
+GPU_HOURLY_RATE_USD="${GPU_HOURLY_RATE_USD:-}"
+budget_enabled() { [ -n "$API_BUDGET_USD$TOTAL_BUDGET_USD" ]; }
 
 budget_model() {
   case "$AGENT_KIND" in
@@ -48,7 +53,9 @@ budget_model() {
 
 resolve_research_seconds() {
   python3 "$HARNESS_DIR/harbor_ext/budget.py" resolve "$AGENT_KIND" "$(budget_model)" \
-    "$API_BUDGET_USD" "${1:-}" "$GRACE_SECONDS" "$API_BUDGET_HEADROOM_USD" "$CODEX_VERSION"
+    "$API_BUDGET_USD" "${1:-}" "$GRACE_SECONDS" "$API_BUDGET_HEADROOM_USD" "$CODEX_VERSION" \
+    --total "$TOTAL_BUDGET_USD" --total-headroom "$TOTAL_BUDGET_HEADROOM_USD" \
+    --gpu-rate "$GPU_HOURLY_RATE_USD" --gpus "${GPUS:-task}"
 }
 
 # Sealed verifier files (tests/sealed/SHA256SUMS) ship with the tasks; stage_sealed.sh checks them before

@@ -19,14 +19,14 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; source "$here/config.sh"
 task=$1; name=${2:-$task-$AGENT_KIND-$(date -u +%Y%m%d-%H%M%S)}
 research_seconds=$(resolve_research_seconds "${HOURS:-}")
 out="$EVAL_ROOT/results/$name"
-if [ -n "$API_BUDGET_USD" ]; then
+if budget_enabled; then
   [[ "$name" =~ ^[a-zA-Z0-9_.-]+$ && "$name" != "." && "$name" != ".." ]] || { echo "Invalid budget trial name" >&2; exit 1; }
   mkdir -p "$EVAL_ROOT/results"; mkdir "$out" || { echo "Budget trial result name already exists: $name" >&2; exit 1; }
 else
   mkdir -p "$out"
 fi
 echo "$task" > "$out/task"; echo "$TASKS_DIR" > "$out/tasks_dir"
-echo "[run] $name: $AGENT_KIND on $task (research seconds: ${research_seconds:-unlimited}, API budget: ${API_BUDGET_USD:-unlimited}, GPUs: ${GPUS:-task})"
+echo "[run] $name: $AGENT_KIND on $task (research seconds: ${research_seconds:-unlimited}, API-only budget: ${API_BUDGET_USD:-unlimited}, total budget: ${TOTAL_BUDGET_USD:-unlimited}, GPUs: ${GPUS:-task})"
 "$here/run_trial.sh" "$name" "$task" "${HOURS:-}" > "$out/trial.log" 2>&1 &
 trial_pid=$!
 until $DOCKER ps --format '{{.Names}}' | grep -q "^run-$name$" || ! kill -0 $trial_pid 2>/dev/null; do sleep 5; done
@@ -40,7 +40,7 @@ $DOCKER run --rm -v "$EVAL_ROOT:$EVAL_ROOT" --entrypoint bash "$RUNNER_IMAGE" -c
   if [ -d '$trial/artifacts/workspace/submission' ]; then cp -a '$trial/artifacts/workspace/submission' '$out/submission'; fi
   mkdir -p '$out/notes'; cd '$EVAL_ROOT/research/$name' 2>/dev/null && find . -name '*.md' -size -2M -exec cp --parents {} '$out/notes/' \; || true
   chown -R $(id -u):$(id -g) '$out'"
-if [ -n "$API_BUDGET_USD" ]; then
+if budget_enabled; then
   for f in budget.json budget-usage.jsonl; do
     [ ! -f "$out/agent/$f" ] || cp "$out/agent/$f" "$out/$f"
   done
@@ -73,7 +73,7 @@ if [ -f "$out/reward-grace.json" ]; then echo "[run] submission window (not rese
 
 # Score the published package even when budget accounting failed, but never
 # report an invalid or missing ledger as a successful budgeted evaluation.
-if [ -n "$API_BUDGET_USD" ]; then
+if budget_enabled; then
   python3 "$here/harbor_ext/budget.py" check "$out/budget.json"
   # The research trial intentionally defers Harbor verification; the independent
   # verifier result, not Harbor's deferred-verifier exit code, is authoritative.

@@ -11,7 +11,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/config.sh"
 name=$1; task=$2; hours=${3-${HOURS:-}}
 research_seconds=$(resolve_research_seconds "$hours")
-if [ -n "$API_BUDGET_USD" ]; then
+if budget_enabled; then
   [[ "$name" =~ ^[a-zA-Z0-9_.-]+$ && "$name" != "." && "$name" != ".." ]] || { echo "Invalid budget trial name" >&2; exit 1; }
   [ ! -e "$EVAL_ROOT/trials/$name" ] || { echo "Budget trial already exists: $name" >&2; exit 1; }
   mkdir -p "$EVAL_ROOT/.budget-trials"
@@ -26,7 +26,7 @@ if [ "${GPUS:-task}" != task ]; then resources+=(--override-gpus "$GPUS"); cap=(
 [ -n "${AGENT_CPUS:-}" ] && resources+=(--override-cpus "$AGENT_CPUS")
 [ -n "${AGENT_MEMORY_MB:-}" ] && resources+=(--override-memory-mb "$AGENT_MEMORY_MB")
 options=(); agent_timeout=$research_seconds; launcher=(harbor); timeout_args=()
-if [ -n "$API_BUDGET_USD" ]; then
+if budget_enabled; then
   launcher=(python3 -m harbor_ext.budget_trial)
   if [ "$AGENT_KIND" = codex ]; then
     auth_mode=codex-auth-json
@@ -38,7 +38,9 @@ if [ -n "$API_BUDGET_USD" ]; then
     auth_mode=oauth
   fi
   options+=(-e "HARBOR_API_BUDGET_USD=$API_BUDGET_USD" -e "HARBOR_API_BUDGET_HEADROOM_USD=$API_BUDGET_HEADROOM_USD"
-    -e "HARBOR_BUDGET_SECONDS=$research_seconds" -e "HARBOR_BUDGET_MODEL=$(budget_model)"
+    -e "HARBOR_TOTAL_BUDGET_USD=$TOTAL_BUDGET_USD" -e "HARBOR_TOTAL_BUDGET_HEADROOM_USD=$TOTAL_BUDGET_HEADROOM_USD"
+    -e "HARBOR_GPU_HOURLY_RATE_USD=${GPU_HOURLY_RATE_USD:-2.50}"
+    -e "HARBOR_BUDGET_GPUS=${GPUS:-task}" -e "HARBOR_BUDGET_SECONDS=$research_seconds" -e "HARBOR_BUDGET_MODEL=$(budget_model)"
     -e "HARBOR_BUDGET_TRIAL=$name" -e "HARBOR_BUDGET_AUTH_MODE=$auth_mode")
 fi
 if [ "${GRACE_SECONDS%.*}" -gt 0 ] 2>/dev/null; then
@@ -48,7 +50,7 @@ if [ "${GRACE_SECONDS%.*}" -gt 0 ] 2>/dev/null; then
   options+=(-e "HARBOR_RESEARCH_SECONDS=$research_seconds" -e "HARBOR_GRACE_SECONDS=${GRACE_SECONDS%.*}" -e "HARBOR_GRACE_SETTLE_SECONDS=$settle")
   agent_timeout=$(( research_seconds + settle + ${GRACE_SECONDS%.*} + 180 ))
 fi
-[ -n "$API_BUDGET_USD" ] || timeout_args=(--agent-timeout "$agent_timeout")
+budget_enabled || timeout_args=(--agent-timeout "$agent_timeout")
 mkdir -p "$EVAL_ROOT/trials" "$EVAL_ROOT/research/$name"
 $DOCKER run --rm --name "run-$name" $(runner_mounts) -w "$EVAL_ROOT" \
   -e PYTHONPATH="$HARNESS_DIR" -e HARBOR_GPU_DEVICE_IDS="${GPU_IDS:-}" "${cap[@]}" -e HARBOR_SKIP_VERIFIER=1 -e HARBOR_BUILD_NETWORK="${HARBOR_BUILD_NETWORK:-}" \

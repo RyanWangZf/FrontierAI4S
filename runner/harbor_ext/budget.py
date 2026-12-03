@@ -30,6 +30,14 @@ RATES = {
     "gpt-6.2-sol": ("2", "0.1", "2.5", "10"),
 }
 CLAUDE_MODELS = {"claude-fable-5-2", "claude-opus-5-5"}
+# Standard USD/MTok: input, 5m cache write, 1h cache write, cache read, output.
+# https://platform.claude.com/docs/en/about-claude/pricing?v=20261011
+CLAUDE_STREAM_RATES = {
+    "claude-fable-5-2": ("8", "10", "16", ".20", "40"),
+    "claude-opus-5-5": ("4", "5", "8", ".20", "20"),
+    "claude-sonnet-5-5": ("2", "2.5", "4", ".10", "10"),
+}
+DEFAULT_GPU_HOURLY_RATE = "2.50"
 CODEX_VERSION = "0.160.1"
 CLAUDE_VERSION = "2.1.319"
 TOKEN_FIELDS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens",
@@ -86,6 +94,26 @@ def constraints(kind, model, budget, hours, grace="0", headroom="", codex_versio
     return limit, reserve, seconds
 
 
+def resolve_budget(kind, model, api_budget, hours, grace="0", api_headroom="",
+                   codex_version=CODEX_VERSION, *, total="", total_headroom="",
+                   gpu_rate="", gpus="task"):
+    """Separate API-only and total modes; the latter requires one allocated H100."""
+    if total:
+        if api_budget or api_headroom:
+            raise AccountingError("TOTAL_BUDGET_USD and API_BUDGET_USD are mutually exclusive")
+        if gpus != "1":
+            raise AccountingError("TOTAL_BUDGET_USD requires GPUS=1 (one H100)")
+        rate = decimal(gpu_rate or DEFAULT_GPU_HOURLY_RATE, "GPU_HOURLY_RATE_USD")
+        limit, reserve, seconds = constraints(kind, model, total, hours, grace,
+                                               total_headroom, codex_version)
+        return limit, reserve, seconds, rate
+    if gpu_rate or total_headroom:
+        raise AccountingError("GPU_HOURLY_RATE_USD / TOTAL_BUDGET_HEADROOM_USD require TOTAL_BUDGET_USD")
+    limit, reserve, seconds = constraints(kind, model, api_budget, hours, grace,
+                                           api_headroom, codex_version)
+    return limit, reserve, seconds, ZERO
+
+
 def token_vector(usage, *, require_total=True):
     if not isinstance(usage, dict):
         raise AccountingError("missing token usage")
@@ -118,7 +146,7 @@ def token_cost(model, usage):
 
 
 def enabled():
-    return bool(os.environ.get("HARBOR_API_BUDGET_USD"))
+    return bool(os.environ.get("HARBOR_API_BUDGET_USD") or os.environ.get("HARBOR_TOTAL_BUDGET_USD"))
 
 
 async def wrap(environment, kind, first, resume, output):
@@ -126,13 +154,17 @@ async def wrap(environment, kind, first, resume, output):
     if not enabled():
         raise AccountingError("budget controller not configured")
     await environment.upload_file(Path(__file__).resolve(), REMOTE)
+    total = os.environ.get("HARBOR_TOTAL_BUDGET_USD", "")
     config = {
         "kind": kind,
         "first": first,
         "resume": resume,
         "output": output,
-        "budget": os.environ["HARBOR_API_BUDGET_USD"],
-        "headroom": os.environ.get("HARBOR_API_BUDGET_HEADROOM_USD", ""),
+        "budget": total or os.environ["HARBOR_API_BUDGET_USD"],
+        "headroom": os.environ.get("HARBOR_TOTAL_BUDGET_HEADROOM_USD" if total else "HARBOR_API_BUDGET_HEADROOM_USD", ""),
+        "gpu_rate": os.environ.get("HARBOR_GPU_HOURLY_RATE_USD", DEFAULT_GPU_HOURLY_RATE) if total else "",
+        "gpus": os.environ.get("HARBOR_BUDGET_GPUS", "") if total else "",
+        "budget_kind": "total" if total else "api",
         "seconds": os.environ.get("HARBOR_BUDGET_SECONDS", ""),
         "model": os.environ["HARBOR_BUDGET_MODEL"],
         "trial": os.environ["HARBOR_BUDGET_TRIAL"],
@@ -204,8 +236,18 @@ class Ledger:
         self.limit, self.reserve, _ = constraints(cfg["kind"], cfg["model"], cfg["budget"],
                                                   "", headroom=cfg.get("headroom", ""))
         self.threshold = self.limit - self.reserve
-        self.cost = ZERO
+        self.budget_kind = cfg.get("budget_kind", "api")
+        if self.budget_kind not in ("api", "total"):
+            raise AccountingError("unknown budget kind")
+        if self.budget_kind == "total" and cfg.get("gpus") != "1":
+            raise AccountingError("total budget requires one allocated H100")
+        self.gpu_rate = decimal(cfg["gpu_rate"], "GPU_HOURLY_RATE_USD") if self.budget_kind == "total" else ZERO
+        self.cost = ZERO  # confirmed API subtotal
+        self.provisional = ZERO  # live Claude estimate since last result
         self.start = time.monotonic()
+        self.end = None
+        self.last_checkpoint = self.start
+        self.native_reconciled = True
         self.epoch = time.time()
         self.turn = 0
         self.version = None
@@ -216,17 +258,47 @@ class Ledger:
         self.events.touch(exist_ok=False)
         self.write()
 
-    def record(self, increment, **event):
-        self.cost += increment
+    def elapsed(self):
+        return (time.monotonic() if self.end is None else self.end) - self.start
+
+    def gpu_cost(self, elapsed=None):
+        return Decimal(str(self.elapsed() if elapsed is None else elapsed)) * self.gpu_rate / 3600
+
+    def total_cost(self, elapsed=None):
+        return self.cost + self.provisional + self.gpu_cost(elapsed)
+
+    @property
+    def budget_reason(self):
+        return "total_budget" if self.budget_kind == "total" else "api_budget"
+
+    def log_event(self, **event):
+        elapsed = self.elapsed()
         with self.events.open("a") as f:
             f.write(json.dumps({"epoch": time.time(), "turn": self.turn,
-                                "increment_usd": str(increment), "cumulative_usd": str(self.cost),
+                                "elapsed_seconds": elapsed,
+                                "api_cost_usd": str(self.cost + self.provisional),
+                                "gpu_cost_usd": str(self.gpu_cost(elapsed)),
+                                "total_cost_usd": str(self.total_cost(elapsed)),
                                 **event}, separators=(",", ":")) + "\n")
             f.flush()
         self.write()
 
+    def record(self, increment, **event):
+        self.cost += increment
+        self.log_event(increment_usd=str(increment), cumulative_usd=str(self.cost), **event)
+
+    def checkpoint(self):
+        # Record GPU spend even during a long tool call with no API events.
+        if self.gpu_rate and time.monotonic() - self.last_checkpoint >= 10:
+            self.last_checkpoint = time.monotonic()
+            self.log_event(provider="runner", event="gpu_clock")
+
     def write(self):
         kind = self.cfg["kind"]
+        elapsed = self.elapsed()
+        gpu = self.gpu_cost(elapsed)
+        api = self.cost + self.provisional
+        total = api + gpu
         data = {
             "schema_version": 1,
             "trial": self.cfg["trial"],
@@ -237,27 +309,73 @@ class Ledger:
             "price_version": PRICE_VERSION if kind == "codex" else "claude-code-native-" + CLAUDE_VERSION,
             "price_source": PRICE_SOURCE if kind == "codex" else "https://code.claude.com/docs/en/agent-sdk/cost-tracking",
             "price_rates_usd_per_million": RATES if kind == "codex" else None,
-            "api_budget_usd": float(self.limit),
+            "budget_kind": self.budget_kind,
+            "api_budget_usd": float(self.limit) if self.budget_kind == "api" else None,
+            "total_budget_usd": float(self.limit) if self.budget_kind == "total" else None,
             "stop_threshold_usd": float(self.threshold),
             "headroom_usd": float(self.reserve),
-            "api_cost_usd": float(self.cost),
-            "remaining_usd": float(max(ZERO, self.limit-self.cost)),
-            "overshoot_usd": float(max(ZERO, self.cost-self.limit)),
+            "api_cost_usd": float(api),
+            "confirmed_api_cost_usd": float(self.cost),
+            "provisional_api_cost_usd": float(self.provisional),
+            "gpu_type": "H100" if self.gpu_rate else None,
+            "allocated_gpus": 1 if self.gpu_rate else None,
+            "gpu_hourly_rate_usd": float(self.gpu_rate) if self.gpu_rate else None,
+            "gpu_hours": elapsed / 3600 if self.gpu_rate else None,
+            "gpu_cost_usd": float(gpu),
+            "total_cost_usd": float(total),
+            "remaining_usd": float(max(ZERO, self.limit-total)),
+            "overshoot_usd": float(max(ZERO, total-self.limit)),
             "constraint_mode": "joint" if self.cfg.get("seconds") else "cost_only",
             "wall_clock_limit_seconds": int(self.cfg["seconds"]) if self.cfg.get("seconds") else None,
             "started_epoch": self.epoch,
-            "elapsed_seconds": time.monotonic()-self.start,
+            "elapsed_seconds": elapsed,
             "invocations": self.turn,
             "stop_reason": self.reason,
             "accounting_complete": self.complete,
             "inflight_usage_uncertain": self.interrupted,
-            "budget_valid": self.complete and self.cost <= self.limit and self.reason in ("api_budget", "time_limit", "agent_exit"),
-            "cost_basis": "estimated list-price-equivalent; not provider-billed cost",
+            "native_api_cost_reconciled": self.native_reconciled,
+            "budget_valid": self.complete and total <= self.limit and self.reason in ("api_budget", "total_budget", "time_limit", "agent_exit"),
+            "cost_basis": "estimated list-price-equivalent plus allocated GPU time (total mode); not provider-billed cost",
             "detail": self.detail,
         }
         tmp = self.report.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, indent=2) + "\n")
         tmp.replace(self.report)
+
+
+def claude_stream_cost(model, usage):
+    """Use raw message_start/message_delta usage, not placeholder assistant output."""
+    model = model_id(model)
+    if model not in CLAUDE_STREAM_RATES:
+        raise AccountingError("unpriced Claude streaming model: " + model)
+    def n(key, default=None):
+        value = usage.get(key, default)
+        if type(value) is not int or value < 0:
+            raise AccountingError("invalid Claude usage: " + key)
+        return value
+    i, o, read, write = n("input_tokens"), n("output_tokens"), n("cache_read_input_tokens", 0), n("cache_creation_input_tokens", 0)
+    rates = list(map(Decimal, CLAUDE_STREAM_RATES[model]))
+    breakdown = usage.get("cache_creation")
+    if breakdown is not None:
+        short, long = breakdown.get("ephemeral_5m_input_tokens", 0), breakdown.get("ephemeral_1h_input_tokens", 0)
+        if type(short) is not int or type(long) is not int or min(short, long) < 0 or short+long != write:
+            raise AccountingError("invalid Claude cache creation breakdown")
+    else:
+        # If TTL is unreported, conservatively price all writes at the 1h rate.
+        short, long = 0, write
+    if usage.get("speed") not in (None, "standard"):
+        raise AccountingError("unsupported Claude inference speed")
+    if usage.get("service_tier") not in (None, "standard"):
+        raise AccountingError("unsupported Claude service tier")
+    tools = usage.get("server_tool_use") or {}
+    if any(tools.values()):
+        raise AccountingError("unpriced Claude server tool charge")
+    a, b, c, d, e = rates
+    geo = usage.get("inference_geo")
+    if geo not in (None, "global", "us"):
+        raise AccountingError("unsupported Claude inference geography")
+    multiplier = Decimal("1.1") if geo == "us" else Decimal(1)
+    return (a*i+b*short+c*long+d*read+e*o) * multiplier / 1000000
 
 
 class ClaudeMeter:
@@ -266,12 +384,64 @@ class ClaudeMeter:
         self.tail = Tail(output)
         self.session = None
         self.result = None
+        self.live = ledger.budget_kind == "total"
+        self.stream = None
+        self.message_ids = set()
+        self.stream_count = 0
+        self.stream_completed = 0
 
     def begin(self):
         self.result = None
+        self.stream = None
+        self.stream_count = 0
+        self.stream_completed = 0
+        if self.live:
+            self.ledger.native_reconciled = False
+
+    def stream_event(self, obj):
+        event = obj.get("event") or {}
+        typ = event.get("type")
+        if obj.get("parent_tool_use_id"):
+            raise AccountingError("Claude child stream is not supported in total-budget mode")
+        if typ == "message_start":
+            msg = event.get("message") or {}
+            mid, model = msg.get("id"), msg.get("model")
+            if not mid or not model or mid in self.message_ids or self.stream is not None:
+                raise AccountingError("invalid Claude streaming request identity")
+            usage = dict(msg.get("usage") or {})
+            self.stream = {"id": mid, "model": model, "usage": usage, "cost": ZERO, "delta": False}
+            self.message_ids.add(mid)
+            self.stream_count += 1
+        elif typ == "message_delta":
+            if self.stream is None:
+                raise AccountingError("Claude usage delta without message_start")
+            self.stream["usage"].update(event.get("usage") or {})
+            self.stream["delta"] = True
+        elif typ == "message_stop":
+            if self.stream is None:
+                raise AccountingError("Claude message_stop without message_start")
+            if self.stream["delta"]:
+                self.stream_completed += 1
+            self.stream = None
+            return
+        else:
+            return
+        s = self.stream
+        new_cost = claude_stream_cost(s["model"], s["usage"])
+        increment = new_cost-s["cost"]
+        # Deltas are cumulative for this message, not additional usage.
+        self.ledger.provisional += increment
+        s["cost"] = new_cost
+        self.ledger.log_event(provider="anthropic", event="stream_usage", message_id=s["id"],
+                              model=s["model"], usage=s["usage"], provisional_increment_usd=str(increment))
 
     def poll(self, final=False):
         for obj in self.tail.read(final=final, strict=False):
+            if self.live and obj.get("type") == "stream_event":
+                self.stream_event(obj)
+                continue
+            if self.live and obj.get("type") == "assistant" and obj.get("parent_tool_use_id"):
+                raise AccountingError("Claude child usage cannot be metered in total-budget mode")
             if obj.get("type") != "result":
                 continue
             if self.result is not None:
@@ -300,14 +470,22 @@ class ClaudeMeter:
                 raise AccountingError("Claude model costs disagree with result cost")
             self.session = session
             self.result = obj
+            self.ledger.provisional = ZERO
+            self.ledger.native_reconciled = True
             self.ledger.record(cost-self.ledger.cost, provider="anthropic",
                                session=session, model_usage=usage,
                                subtype=obj.get("subtype"), native_total_usd=str(cost))
 
-    def finish(self):
+    def finish(self, interrupted=False):
         self.poll(final=True)
         if self.result is None:
-            raise AccountingError("Claude invocation ended without a cost result")
+            # Only accept a cutoff based on emitted usage if at least one raw
+            # request completed, no request is open, and all starts had a delta.
+            # It remains an estimate, flagged as unreconciled to a native result.
+            if (self.live and interrupted and self.stream_count > 0
+                    and self.stream is None and self.stream_completed == self.stream_count):
+                return False
+            raise AccountingError("Claude invocation ended without reconcilable cost usage")
         return self.result.get("subtype") == "error_max_budget_usd"
 
 
@@ -500,8 +678,8 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
             raise AccountingError("pre-existing Codex session in new budget trial")
         deadline = ledger.start + int(cfg["seconds"]) if cfg.get("seconds") else None
         while True:
-            if ledger.cost >= ledger.threshold:
-                reason, complete = "api_budget", ledger.turn > 0
+            if ledger.total_cost() >= ledger.threshold:
+                reason, complete = ledger.budget_reason, ledger.turn > 0
                 break
             if deadline is not None and time.monotonic() >= deadline:
                 reason, complete = "time_limit", ledger.turn > 0
@@ -511,8 +689,14 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
             meter.begin()
             command = cfg["first"] if ledger.turn == 1 else cfg["resume"]
             if cfg["kind"] == "claude-code":
-                remaining = format(ledger.threshold-ledger.cost, "f")
+                remaining = format(max(ZERO, ledger.threshold-ledger.total_cost()), "f")
+                if Decimal(remaining) <= ZERO:
+                    reason, complete = ledger.budget_reason, ledger.turn > 1
+                    break
                 command = command.replace("claude --verbose ", "claude --max-budget-usd " + remaining + " --verbose ", 1)
+                if ledger.budget_kind == "total":
+                    command = command.replace("claude --max-budget-usd ",
+                        "CLAUDE_CODE_DISABLE_FAST_MODE=1 CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=0 claude --include-partial-messages --disallowedTools Agent,Task --max-budget-usd ", 1)
             if ledger.turn > 1:
                 print(json.dumps({"type": "harbor.resume", "turn": ledger.turn}), file=sys.stderr, flush=True)
             started = time.monotonic()
@@ -520,8 +704,9 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
             cutoff = None
             while proc.poll() is None:
                 meter.poll()
-                if ledger.cost >= ledger.threshold:
-                    cutoff = "api_budget"
+                ledger.checkpoint()
+                if ledger.total_cost() >= ledger.threshold:
+                    cutoff = ledger.budget_reason
                     break
                 if deadline is not None and time.monotonic() >= deadline:
                     cutoff = "time_limit"
@@ -532,23 +717,25 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
                     output = meter.tail if isinstance(meter, ClaudeMeter) else meter.output
                     if not output.path.exists() or (isinstance(meter, CodexMeter) and meter.rollout is None):
                         raise AccountingError("live usage instrumentation did not attach")
+                    if isinstance(meter, ClaudeMeter) and meter.live and meter.stream_count == 0:
+                        raise AccountingError("Claude raw streaming usage did not attach")
                 time.sleep(poll_interval)
             if cutoff:
                 ledger.interrupted = proc.poll() is None
                 stop_children(proc)
             rc = proc.wait()
             if isinstance(meter, ClaudeMeter):
-                native_stop = meter.finish()
+                native_stop = meter.finish(interrupted=bool(cutoff))
             else:
                 meter.finish(interrupted=bool(cutoff))
                 native_stop = False
-            if native_stop or ledger.cost >= ledger.threshold:
-                reason, complete = "api_budget", True
+            if native_stop or ledger.total_cost() >= ledger.threshold:
+                reason, complete = ledger.budget_reason, True
                 break
             if cutoff:
                 reason, complete = cutoff, True
                 break
-            if rc != 0 or (isinstance(meter, ClaudeMeter) and meter.result.get("is_error")):
+            if rc != 0 or (isinstance(meter, ClaudeMeter) and meter.result and meter.result.get("is_error")):
                 raise AccountingError("agent invocation failed after reporting usage")
             if ledger.turn > 1:
                 quick = quick + 1 if time.monotonic()-started < quick_seconds else 0
@@ -572,12 +759,16 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
             except (AccountingError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
                 reason, complete = "accounting_error", False
                 ledger.detail = str(exc)
+        ledger.end = time.monotonic()
         ledger.reason, ledger.complete = reason, complete
-        ledger.write()
+        if ledger.gpu_rate:
+            ledger.log_event(provider="runner", event="research_end")
+        else:
+            ledger.write()
         for sig, handler in previous.items():
             signal.signal(sig, handler)
-    print(f"[budget] {reason}: ${ledger.cost} / ${ledger.limit}", flush=True)
-    return 0 if complete and ledger.cost <= ledger.limit else 1
+    print(f"[budget] {reason}: ${ledger.total_cost()} / ${ledger.limit}", flush=True)
+    return 0 if complete and ledger.total_cost() <= ledger.limit else 1
 
 
 def main():
@@ -586,6 +777,10 @@ def main():
     resolve = sub.add_parser("resolve")
     for name in ("kind", "model", "budget", "hours", "grace", "headroom", "codex_version"):
         resolve.add_argument(name)
+    resolve.add_argument("--total", default="")
+    resolve.add_argument("--total-headroom", default="")
+    resolve.add_argument("--gpu-rate", default="")
+    resolve.add_argument("--gpus", default="task")
     run = sub.add_parser("supervise")
     run.add_argument("config")
     check = sub.add_parser("check")
@@ -593,8 +788,9 @@ def main():
     args = parser.parse_args()
     try:
         if args.action == "resolve":
-            _, _, seconds = constraints(args.kind, args.model, args.budget, args.hours,
-                                        args.grace, args.headroom, args.codex_version)
+            _, _, seconds, _ = resolve_budget(args.kind, args.model, args.budget, args.hours,
+                args.grace, args.headroom, args.codex_version, total=args.total,
+                total_headroom=args.total_headroom, gpu_rate=args.gpu_rate, gpus=args.gpus)
             if seconds is not None:
                 print(seconds)
             return 0
