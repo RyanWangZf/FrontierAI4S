@@ -21,7 +21,10 @@ jobs:
         with:
           python-version: '3.12'
       - name: Shell syntax
-        run: bash -n runner/config.sh runner/run.sh runner/run_trial.sh runner/selftest.sh
+        run: |
+          for script in runner/config.sh runner/run.sh runner/run_trial.sh runner/selftest.sh; do
+            bash -n "$script"
+          done
       - name: Python compilation
         run: python -m compileall -q runner/harbor_ext runner/tests
       - name: Offline budget tests

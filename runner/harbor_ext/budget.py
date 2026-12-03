@@ -291,11 +291,13 @@ class ClaudeMeter:
                 raise AccountingError("Claude returned zero estimated cost")
             # Native pricing is the source of truth for this pinned CLI; its
             # per-model estimate must reconcile with the session estimate.
-            if all(isinstance(v, dict) and "costUSD" in v for v in usage.values()):
-                modeled = sum((decimal(v["costUSD"], "Claude model cost", allow_zero=True)
-                               for v in usage.values()), ZERO)
-                if abs(modeled-cost) > Decimal("0.00001"):
-                    raise AccountingError("Claude model costs disagree with result cost")
+            if not all(isinstance(v, dict) and "costUSD" in v and v.get("costBasis") == "list"
+                       for v in usage.values()):
+                raise AccountingError("Claude result has missing or non-list model pricing")
+            modeled = sum((decimal(v["costUSD"], "Claude model cost", allow_zero=True)
+                           for v in usage.values()), ZERO)
+            if abs(modeled-cost) > Decimal("0.00001"):
+                raise AccountingError("Claude model costs disagree with result cost")
             self.session = session
             self.result = obj
             self.ledger.record(cost-self.ledger.cost, provider="anthropic",

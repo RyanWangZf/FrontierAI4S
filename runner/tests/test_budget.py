@@ -99,12 +99,55 @@ class AccountingTests(unittest.TestCase):
                 meter.begin()
                 with open(c["output"], "a") as f:
                     f.write(json.dumps(dict(type="result", session_id="s", subtype="success",
-                                            total_cost_usd=amount, modelUsage={"mock": {"costUSD": amount}}))+"\n")
+                                            total_cost_usd=amount, modelUsage={"mock": {"costUSD": amount, "costBasis": "list"}}))+"\n")
                 self.assertFalse(meter.finish())
             self.assertEqual(ledger.cost, Decimal(".7"))
             meter.begin()
             with self.assertRaises(budget.AccountingError):
                 meter.finish()
+
+    def test_claude_unknown_price_invalid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            c = cfg(tmp, "claude-code")
+            ledger = budget.Ledger(c, tmp)
+            meter = budget.ClaudeMeter(ledger, c["output"])
+            Path(c["output"]).write_text(json.dumps(dict(type="result", session_id="s",
+                total_cost_usd=0.3, modelUsage={"mock":{"costUSD":0.3,"costBasis":"unknown"}}))+"\n")
+            with self.assertRaises(budget.AccountingError):
+                meter.finish()
+
+
+class RunnerShellTests(unittest.TestCase):
+    def test_trial_constraint_forwarding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            (p/"envs").mkdir()
+            (p/"envs"/"mock.env").write_text("X=1\n")
+            docker = p/"fake-docker"
+            docker.write_text("#!"+sys.executable+"\nimport json,sys; print(json.dumps(sys.argv[1:]))\n")
+            docker.chmod(0o755)
+            env = dict(os.environ, EVAL_ROOT=tmp, DOCKER=str(docker), AGENT_KIND="codex",
+                       CODEX_MODEL="openai/gpt-6.1-sol", CODEX_VERSION="0.160.1",
+                       API_BUDGET_USD="", API_BUDGET_HEADROOM_USD="", HOURS="",
+                       GRACE_SECONDS="0", GPUS="1")
+            def run(name, limit="", hours=""):
+                result = subprocess.run(["bash", str(RUNNER/"run_trial.sh"), name, "mock", hours],
+                    env=dict(env, API_BUDGET_USD=limit), text=True, capture_output=True, check=True)
+                return json.loads(result.stdout)
+            args = run("time")
+            self.assertEqual(args[args.index("--agent-timeout")+1], "86400")
+            self.assertIn("harbor", args)
+            args = run("cost", "200")
+            self.assertNotIn("--agent-timeout", args)
+            self.assertIn("HARBOR_BUDGET_SECONDS=", args)
+            self.assertIn("HARBOR_API_BUDGET_USD=200", args)
+            self.assertIn("harbor_ext.budget_trial", args)
+            args = run("joint", "200", "48")
+            self.assertNotIn("--agent-timeout", args)
+            self.assertIn("HARBOR_BUDGET_SECONDS=172800", args)
+            result = subprocess.run(["bash", str(RUNNER/"run_trial.sh"), "cost", "mock"],
+                    env=dict(env, API_BUDGET_USD="200"), text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
 
 
 FAKE = r'''
@@ -124,7 +167,7 @@ if kind == "claude":
     if os.environ.get("FAKE_MISSING"):
         sys.exit(1)
     print(json.dumps(dict(type="result", session_id="s", total_cost_usd=cost,
-        modelUsage={"mock":{"costUSD":cost}}, subtype="error_max_budget_usd" if n == 3 else "success",
+        modelUsage={"mock":{"costUSD":cost,"costBasis":"list"}}, subtype="error_max_budget_usd" if n == 3 else "success",
         is_error=n==3)), flush=True)
     sys.exit(1 if n==3 else 0)
 else:
