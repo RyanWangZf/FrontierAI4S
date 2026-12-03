@@ -12,7 +12,8 @@ GPU allocation, submission contracts, verifiers, or score normalization.
 The budget measures cumulative model API usage at a pinned public list-price schedule
 even when the harness authenticates through a subscription. It is not a promise about
 the subscriber's bill. GPU, data preparation, and independent verifier costs are
-excluded. Record authentication mode (not credentials) and the price schedule.
+excluded. Keep the existing one-H100-per-trial experimental setup unchanged;
+no GPU-hour accounting, limit, or combined GPU/API cost metric in this PR. Record authentication mode (not credentials) and the price schedule.
 
 ## Interface and termination
 
@@ -37,8 +38,10 @@ AGENT_KIND=codex API_BUDGET_USD=200 GPUS=1 runner/run.sh TASK
   with a large finite magic timeout. Setup/verifier timeouts and infrastructure
   failure detection are separate and remain in place. If the pinned runner cannot
   implement this safely, fail before paid calls rather than silently time-cap it.
-  A long local experiment can outlast other agents; report elapsed wall time and
-  GPU-hours as outcomes, not constraints. Do not force spending the entire budget
+  A long local experiment can outlast other agents; record elapsed wall time as
+  ordinary run metadata. GPU allocation remains one H100 per trial for this
+  experiment; GPU-hours, GPU cost accounting, and GPU-hour constraints are out
+  of scope. Do not force spending the entire budget
   on a failed or stalled run.
 - Initial budget mode requires `GRACE_SECONDS=0`: no extra model spend after the
   research cutoff. A future reserved submission allowance must be inside the $200.
@@ -144,7 +147,8 @@ equivalent) with the final artifacts, including:
 - trial ID, harness/version, model(s), auth mode, pricing version/source;
 - requested budget, effective stop threshold, cumulative estimated USD, remaining
   budget, overshoot, and raw/normalized token categories; nullable wall-clock
-  limit, constraint mode, actual elapsed research time and GPU allocation;
+  limit, constraint mode and actual elapsed research time; keep the existing GPU
+  allocation metadata unchanged; no new GPU-hour fields;
 - timestamps, per-call or per-thread accounting identity, stop reason
   (`api_budget`, `time_limit`, `agent_exit`, `accounting_error`,
   `infrastructure_error`), accounting completeness and budget validity.
