@@ -63,9 +63,11 @@ class AccountingTests(unittest.TestCase):
             self.assertEqual(ledger.provisional, Decimal(".90"))
             self.assertEqual(meter.stream_completed, 1)
             Path(c["output"]).write_text(json.dumps(dict(type="result", session_id="s",
-                total_cost_usd=0.91, modelUsage={"mock":{"costUSD":0.91,"costBasis":"list"}}))+"\n")
+                total_cost_usd=0.91, modelUsage={"claude-opus-5-5":{"inputTokens":100000,"outputTokens":25000,
+                   "cacheReadInputTokens":0,"cacheCreationInputTokens":0,"costUSD":0.91,"costBasis":"managed"}}))+"\n")
             self.assertFalse(meter.finish())
-            self.assertEqual(ledger.cost, Decimal(".91"))
+            self.assertEqual(ledger.cost, Decimal(".90"))
+            self.assertEqual(ledger.native_cost, Decimal(".91"))
             self.assertEqual(ledger.provisional, 0)
             self.assertTrue(ledger.native_reconciled)
         u = dict(input_tokens=100000, output_tokens=10000, cache_read_input_tokens=100000,
@@ -139,18 +141,24 @@ class AccountingTests(unittest.TestCase):
             c = cfg(tmp, "claude-code")
             ledger = budget.Ledger(c, tmp)
             meter = budget.ClaudeMeter(ledger, c["output"])
-            for amount in (.3, .7):
+            for idx, (delta, total) in enumerate(((15000,15000),(20000,35000))):
                 meter.begin()
+                meter.stream_event(dict(event=dict(type="message_start",message=dict(
+                    id=f"m{idx}",model="claude-opus-5-5",usage=dict(input_tokens=0,output_tokens=0)))))
+                meter.stream_event(dict(event=dict(type="message_delta",usage=dict(output_tokens=delta))))
+                meter.stream_event(dict(event=dict(type="message_stop")))
                 with open(c["output"], "a") as f:
                     f.write(json.dumps(dict(type="result", session_id="s", subtype="success",
-                                            total_cost_usd=amount, modelUsage={"mock": {"costUSD": amount, "costBasis": "list"}}))+"\n")
+                         total_cost_usd=0.01, modelUsage={"claude-opus-5-5":{
+                         "inputTokens":0,"outputTokens":total,"cacheReadInputTokens":0,
+                         "cacheCreationInputTokens":0,"costBasis":"unknown"}}))+"\n")
                 self.assertFalse(meter.finish())
             self.assertEqual(ledger.cost, Decimal(".7"))
             meter.begin()
             with self.assertRaises(budget.AccountingError):
                 meter.finish()
 
-    def test_claude_unknown_price_invalid(self):
+    def test_claude_missing_stream_or_unpriced_model_invalid(self):
         with tempfile.TemporaryDirectory() as tmp:
             c = cfg(tmp, "claude-code")
             ledger = budget.Ledger(c, tmp)
@@ -227,13 +235,22 @@ if kind == "claude":
         (root/"submission").write_text("published")
         time.sleep(60)
         sys.exit(0)
-    cost = [0.30, 0.80, float(os.environ.get("FAKE_FINAL", "0.96"))][min(n-1,2)]
     if os.environ.get("FAKE_MISSING"):
         sys.exit(1)
-    print(json.dumps(dict(type="result", session_id="s", total_cost_usd=cost,
-        modelUsage={"mock":{"costUSD":cost,"costBasis":"list"}}, subtype="error_max_budget_usd" if n == 3 else "success",
-        is_error=n==3)), flush=True)
-    sys.exit(1 if n==3 else 0)
+    totals = [15000, 40000, int(Decimal(os.environ.get("FAKE_FINAL", "0.96"))*50000)]
+    total = totals[min(n-1,2)]
+    delta = total - (totals[n-2] if n > 1 else 0)
+    def event(typ, **kw):
+        print(json.dumps(dict(type="stream_event", event=dict(type=typ, **kw))),flush=True)
+    event("message_start",message=dict(id=f"msg_{n}",model="claude-opus-5-5",
+          usage=dict(input_tokens=0, output_tokens=0,cache_read_input_tokens=0,cache_creation_input_tokens=0)))
+    event("message_delta",usage=dict(output_tokens=delta))
+    event("message_stop")
+    print(json.dumps(dict(type="result", session_id="s", total_cost_usd=0.01,
+        modelUsage={"claude-opus-5-5":{"inputTokens":0,"outputTokens":total,
+        "cacheReadInputTokens":0,"cacheCreationInputTokens":0,"costBasis":"managed","costUSD":0.01}},
+        subtype="success",is_error=False)),flush=True)
+    sys.exit(0)
 else:
     p = pathlib.Path(os.environ["CODEX_HOME"])/"sessions"/"2026"/"12"/"03"/"rollout-mock.jsonl"
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -285,15 +302,16 @@ class SupervisorTests(unittest.TestCase):
             ledger = [json.loads(s) for s in (root/"budget-usage.jsonl").read_text().splitlines()]
             return result, report, calls, ledger, (root/"submission").exists()
 
-    def test_claude_remaining_budget_and_native_stop(self):
+    def test_claude_reference_budget_ignores_native_price(self):
         result, report, calls, ledger, _ = self.run_case("claude-code")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(report["stop_reason"], "api_budget")
         self.assertEqual(report["cli_version"], "2.1.400")
         self.assertEqual(report["api_cost_usd"], .96)
-        self.assertEqual([Decimal(c[c.index("--max-budget-usd")+1]) for c in calls],
-                         [Decimal(".95"), Decimal(".65"), Decimal(".15")])
-        self.assertEqual(sum(Decimal(e["increment_usd"]) for e in ledger), Decimal(".96"))
+        self.assertEqual(len(calls),3)
+        self.assertTrue(all("--max-budget-usd" not in c and "--include-partial-messages" in c for c in calls))
+        self.assertEqual(report["native_reported_api_cost_usd"], .01)
+        self.assertEqual(sum(Decimal(e["increment_usd"]) for e in ledger if "increment_usd" in e), Decimal(".96"))
 
     def test_claude_overshoot_invalid(self):
         result, report, calls, _, _ = self.run_case("claude-code", extra={"FAKE_FINAL":"1.03"})

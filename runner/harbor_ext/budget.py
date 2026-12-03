@@ -20,6 +20,7 @@ import sys
 import time
 
 PRICE_VERSION = "openai-standard-2026-12-03-30m"
+CLAUDE_PRICE_VERSION = "anthropic-standard-2026-12-03"
 PRICE_SOURCE = "https://developers.openai.com/api/docs/pricing"
 # USD per million tokens: uncached input, cached input, 30m cache write, output.
 # Standard short context; >272k input doubles input/cache and multiplies output by 1.5.
@@ -248,6 +249,7 @@ class Ledger:
         self.end = None
         self.last_checkpoint = self.start
         self.native_reconciled = True
+        self.native_cost = None
         self.epoch = time.time()
         self.turn = 0
         self.version = None
@@ -306,11 +308,12 @@ class Ledger:
             "model": self.cfg["model"],
             "cli_version": self.version,
             "auth_mode": self.cfg["auth_mode"],
-            "price_version": PRICE_VERSION if kind == "codex" else "claude-code-native-" + (self.version or "unknown"),
-            "live_price_version": "anthropic-standard-2026-12-03" if kind == "claude-code" and self.gpu_rate else None,
-            "live_price_rates_usd_per_million": CLAUDE_STREAM_RATES if kind == "claude-code" and self.gpu_rate else None,
-            "price_source": PRICE_SOURCE if kind == "codex" else "https://code.claude.com/docs/en/agent-sdk/cost-tracking",
-            "price_rates_usd_per_million": RATES if kind == "codex" else None,
+            "price_version": PRICE_VERSION if kind == "codex" else CLAUDE_PRICE_VERSION,
+            "price_source": PRICE_SOURCE if kind == "codex" else "https://platform.claude.com/docs/en/about-claude/pricing?v=20261011",
+            "price_rates_usd_per_million": RATES if kind == "codex" else CLAUDE_STREAM_RATES,
+            "native_reported_api_cost_usd": float(self.native_cost) if self.native_cost is not None else None,
+            "native_usage_reconciled": self.native_reconciled,
+            "cache_write_reference_policy": "30m" if kind == "codex" else "reported TTL or conservative 1h",
             "budget_kind": self.budget_kind,
             "api_budget_usd": float(self.limit) if self.budget_kind == "api" else None,
             "total_budget_usd": float(self.limit) if self.budget_kind == "total" else None,
@@ -335,7 +338,7 @@ class Ledger:
             "stop_reason": self.reason,
             "accounting_complete": self.complete,
             "inflight_usage_uncertain": self.interrupted,
-            "native_api_cost_reconciled": self.native_reconciled,
+            "native_api_cost_reconciled": self.native_reconciled,  # legacy name: token reconciliation only
             "budget_valid": self.complete and total <= self.limit and self.reason in ("api_budget", "total_budget", "time_limit", "agent_exit"),
             "cost_basis": "estimated list-price-equivalent plus allocated GPU time (total mode); not provider-billed cost",
             "detail": self.detail,
@@ -386,7 +389,9 @@ class ClaudeMeter:
         self.tail = Tail(output)
         self.session = None
         self.result = None
-        self.live = ledger.budget_kind == "total"
+        self.live = True
+        self.completed_usage = {}
+        self.invocation_usage = {}
         self.stream = None
         self.message_ids = set()
         self.stream_count = 0
@@ -397,8 +402,18 @@ class ClaudeMeter:
         self.stream = None
         self.stream_count = 0
         self.stream_completed = 0
-        if self.live:
-            self.ledger.native_reconciled = False
+        self.invocation_usage = {}
+        self.ledger.native_reconciled = False
+
+    @staticmethod
+    def usage_vector(usage, *, native=False):
+        keys = (("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
+                if native else ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+        values = tuple(usage.get(k, 0) if not native and k.startswith("cache_") else usage.get(k)
+                       for k in keys)
+        if any(type(v) is not int or v < 0 for v in values):
+            raise AccountingError("missing or invalid Claude token usage")
+        return values
 
     def stream_event(self, obj):
         event = obj.get("event") or {}
@@ -417,13 +432,22 @@ class ClaudeMeter:
         elif typ == "message_delta":
             if self.stream is None:
                 raise AccountingError("Claude usage delta without message_start")
-            self.stream["usage"].update(event.get("usage") or {})
+            delta_usage = event.get("usage") or {}
+            if "output_tokens" not in delta_usage:
+                raise AccountingError("Claude message_delta missing output usage")
+            self.stream["usage"].update(delta_usage)
             self.stream["delta"] = True
         elif typ == "message_stop":
             if self.stream is None:
                 raise AccountingError("Claude message_stop without message_start")
-            if self.stream["delta"]:
-                self.stream_completed += 1
+            if not self.stream["delta"]:
+                raise AccountingError("Claude message ended without final usage")
+            s = self.stream
+            model = model_id(s["model"])
+            vector = self.usage_vector(s["usage"])
+            for table in (self.completed_usage, self.invocation_usage):
+                table[model] = tuple(a+b for a,b in zip(table.get(model, (0,0,0,0)), vector))
+            self.stream_completed += 1
             self.stream = None
             return
         else:
@@ -453,30 +477,40 @@ class ClaudeMeter:
             session = obj.get("session_id")
             if not session or self.session not in (None, session):
                 raise AccountingError("Claude session changed across continuation")
-            cost = decimal(obj.get("total_cost_usd"), "Claude total_cost_usd", allow_zero=True)
-            if cost < self.ledger.cost:
-                raise AccountingError("Claude cumulative cost reset")
             usage = obj.get("modelUsage")
             if not isinstance(usage, dict) or not usage:
                 raise AccountingError("Claude result lacks per-model usage")
-            if cost == ZERO:
-                raise AccountingError("Claude returned zero estimated cost")
-            # Native pricing is the source of truth for the CLI; its
-            # per-model estimate must reconcile with the session estimate.
-            if not all(isinstance(v, dict) and "costUSD" in v and v.get("costBasis") == "list"
-                       for v in usage.values()):
-                raise AccountingError("Claude result has missing or non-list model pricing")
-            modeled = sum((decimal(v["costUSD"], "Claude model cost", allow_zero=True)
-                           for v in usage.values()), ZERO)
-            if abs(modeled-cost) > Decimal("0.00001"):
-                raise AccountingError("Claude model costs disagree with result cost")
+            if self.stream is not None or not self.stream_count or self.stream_completed != self.stream_count:
+                raise AccountingError("Claude result lacks complete raw streaming usage")
+            native = {}
+            for name, value in usage.items():
+                model = model_id(value.get("canonicalModel") or name)
+                if model not in CLAUDE_STREAM_RATES:
+                    raise AccountingError("unpriced Claude result model: " + model)
+                vector = self.usage_vector(value, native=True)
+                if value.get("webSearchRequests", 0):
+                    raise AccountingError("unpriced Claude server tool usage")
+                native[model] = tuple(a+b for a,b in zip(native.get(model, (0,0,0,0)), vector))
+            # New releases restore cumulative usage on resume; some older
+            # releases report invocation-only usage. Match actual streamed tokens
+            # rather than gate the CLI version or blindly sum reported costs.
+            if native == self.completed_usage:
+                scope = "session"
+            elif native == self.invocation_usage:
+                scope = "invocation"
+            else:
+                raise AccountingError("Claude native token totals disagree with streamed usage")
             self.session = session
             self.result = obj
+            self.ledger.native_cost = (decimal(obj["total_cost_usd"], "native Claude estimate", allow_zero=True)
+                                       if obj.get("total_cost_usd") is not None else None)
+            cost = self.ledger.provisional
             self.ledger.provisional = ZERO
             self.ledger.native_reconciled = True
-            self.ledger.record(cost-self.ledger.cost, provider="anthropic",
-                               session=session, model_usage=usage,
-                               subtype=obj.get("subtype"), native_total_usd=str(cost))
+            self.ledger.record(cost, provider="anthropic", event="reference_cost_confirmed",
+                               session=session, model_usage=usage, native_usage_scope=scope,
+                               subtype=obj.get("subtype"),
+                               native_reported_usd=str(self.ledger.native_cost) if self.ledger.native_cost is not None else None)
 
     def finish(self, interrupted=False):
         self.poll(final=True)
@@ -488,7 +522,9 @@ class ClaudeMeter:
                     and self.stream is None and self.stream_completed == self.stream_count):
                 return False
             raise AccountingError("Claude invocation ended without reconcilable cost usage")
-        return self.result.get("subtype") == "error_max_budget_usd"
+        if self.result.get("subtype") == "error_max_budget_usd":
+            raise AccountingError("unexpected native budget cutoff; reference controller owns budget")
+        return False
 
 
 class CodexMeter:
@@ -656,9 +692,8 @@ def check_cli(kind, *, total=False):
     args = [binary, "exec", "--help"] if kind == "codex" else [binary, "--help"]
     help_result = subprocess.run(args, capture_output=True, text=True, timeout=30, check=True)
     help_text = help_result.stdout + " " + help_result.stderr
-    required = ("--json",) if kind == "codex" else ("--max-budget-usd", "--output-format", "--continue")
-    if kind == "claude-code" and total:
-        required += ("--include-partial-messages", "--disallowedTools")
+    required = ("--json",) if kind == "codex" else (
+        "--output-format", "--continue", "--include-partial-messages", "--disallowedTools")
     missing = [flag for flag in required if flag not in help_text]
     if missing:
         raise AccountingError(f"{binary} is missing required budget capabilities: {', '.join(missing)}")
@@ -707,14 +742,10 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
             meter.begin()
             command = cfg["first"] if ledger.turn == 1 else cfg["resume"]
             if cfg["kind"] == "claude-code":
-                remaining = format(max(ZERO, ledger.threshold-ledger.total_cost()), "f")
-                if Decimal(remaining) <= ZERO:
-                    reason, complete = ledger.budget_reason, ledger.turn > 1
-                    break
-                command = command.replace("claude --verbose ", "claude --max-budget-usd " + remaining + " --verbose ", 1)
-                if ledger.budget_kind == "total":
-                    command = command.replace("claude --max-budget-usd ",
-                        "CLAUDE_CODE_DISABLE_FAST_MODE=1 CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=0 claude --include-partial-messages --disallowedTools Agent,Task --max-budget-usd ", 1)
+                # One controller owns the reference budget. Do not pass the
+                # native USD cap, whose separate price table can stop too early.
+                command = command.replace("claude --verbose ",
+                    "CLAUDE_CODE_DISABLE_FAST_MODE=1 CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=0 claude --include-partial-messages --disallowedTools Agent,Task --verbose ", 1)
             if ledger.turn > 1:
                 print(json.dumps({"type": "harbor.resume", "turn": ledger.turn}), file=sys.stderr, flush=True)
             started = time.monotonic()

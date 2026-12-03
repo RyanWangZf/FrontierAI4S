@@ -78,8 +78,9 @@ cost subtotals and the stop reason. Invalid/over-budget runs may still have a
 reward but exit nonzero. This is an estimated research cost bound, not a hard
 cap on a provider bill. Codex uses standard list prices and assumes 30-minute
 cache writes. Its budget mode disables child model agents and fast mode. Claude
-uses raw streaming usage in total mode and reconciles it against the native
-result; child model agents and fast mode are disabled in that mode. Interrupted
+uses raw streaming usage and fixed Anthropic reference prices in both budget
+modes; the native result reconciles token counts only, not dollar estimates.
+Child model agents and fast mode are disabled in budgeted mode. Interrupted
 requests can have unreported costs; the report flags this uncertainty. See
 [API_BUDGET.md](API_BUDGET.md) for the contract and limitations.
 

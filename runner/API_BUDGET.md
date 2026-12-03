@@ -109,40 +109,31 @@ Retain the raw usage events, and do not expose credentials or write them to logs
 
 ### Claude Code
 
-Use the existing print-mode stream-JSON invocation. Add
-`--max-budget-usd <remaining>` to the initial and each continued invocation,
-where remaining = stop threshold minus cumulative spend across this trial.
-A fixed flag of 200 on every resume is incorrect: the native cap is per invocation
-and excludes previously restored costs. It may be exceeded by in-flight calls.
+Use the existing print-mode stream-JSON invocation with
+`--include-partial-messages` in both budget modes. The assistant-block output
+counts are placeholders: meter raw `message_start` and cumulative
+`message_delta` usage by request ID, and require complete message boundaries.
+Price input, output, cache reads, 5m/1h cache writes and applicable US residency
+premium using the fixed Anthropic reference rates. If cache write TTL is absent,
+conservatively use the 1h reference rate and document the convention.
 
-Use result events' `total_cost_usd` as the session cumulative estimate, with
-`modelUsage` and per-step usage for reconciliation. In recent versions (including
-the documented 2.1.319), resumed results restore previous spend; do not blindly
-sum the result totals. Confirm this with fixtures from the installed CLI, including
-budget-error results, compaction and subagents. Deduplicate step usage by message
-identity. Detect nonmonotonic counters, resets, missing result events and crashes;
-recover from trusted usage records if complete, otherwise stop and flag accounting
-incomplete. Prevent another resume on the native budget-limit result, including
-when the shell pipeline masks the CLI's exit status.
+At each result, reconcile the per-model `modelUsage` token counts against the
+complete streamed requests. Match either cumulative session totals or invocation
+totals (older CLI behavior); do not double-count earlier sessions. Confirm
+fixtures from the installed CLI, including compaction. Unknown models, missing
+streamed usage, or unexplained token discrepancies invalidate the run.
+The `total_cost_usd` and `costUSD` estimates are diagnostics only; never
+substitute them for the reference calculation. The runner alone owns the
+budget: do not pass `--max-budget-usd`, which would impose another pricing
+policy. Disable Claude child model agents and fast mode in budgeted modes
+because raw streams do not include child output usage.
 
-Native cap includes subagent spend, but is a client-side estimate. Pin/check the
-effective pricing table and model identities; any discrepancies must be surfaced.
-
-Total-cost mode also enables `--include-partial-messages`. The assistant-block
-output token counts are placeholders; instead, meter raw `message_start` and
-cumulative `message_delta` usage and deduplicate by message ID. Price standard
-input, output, cache reads, 5m/1h cache writes, and applicable US residency
-premium using the pinned Anthropic table. If cache write TTL is unavailable,
-conservatively use the 1h rate. At each native result replace the provisional
-stream estimate with the cumulative native total (not add both). The runner
-checks the sum of live API and elapsed GPU rent during the current invocation;
-the native cap alone is insufficient because remaining GPU rent changes.
-Disable Claude child model agents and fast mode in total mode because raw
-stream events do not include child token deltas. If an interrupted invocation
-has no native result, a complete observed raw stream may be used as an
-unreconciled estimate, explicitly flagged. An unfinished or missing stream
-invalidates accounting. Hidden compaction or in-flight billing may still be
-unobserved; this is best-effort, not an exact billing cap.
+If an interrupted invocation has no native result, a complete observed raw
+stream may be used as an unreconciled estimate, explicitly flagged. An
+unfinished or missing stream invalidates accounting. Hidden compaction or
+in-flight billing may still be unobserved; this is best-effort, not an exact
+billing cap. The live acceptance must confirm the CLI exposes all required
+usage; do not certify a run on synthetic fixtures alone.
 
 ### Codex
 
@@ -219,12 +210,12 @@ auth mode and do not claim the reference cost represents subscription credits.
 In particular, Codex subscription credit billing has no separate cache-write
 charge, while the API can charge for cache writes. A price-equivalent score and
 a subscription's actual bill are different metrics. Never invent usage when the
-subscription does not expose a required category. Claude native cost estimates
-may vary with the installed CLI price table, and current streaming estimates use
-a separate fixed table; record both and validate against a common reference
-schedule before comparing releases. OpenAI's current code assumes 30m cache
-writes when a nonzero write count is reported, so longer retention is not yet
-priced exactly. Verify TTL or explicitly constrain it before a formal rollout.
+subscription does not expose a required category. Both hosted adapters compute
+the benchmark cost independently from raw tokens and fixed first-party API
+list prices. Claude native dollar estimates are diagnostic only. OpenAI's
+current code uses a 30m cache-write reference price when a nonzero write count
+is reported; this is a fixed reference convention, not a claim about actual
+retention or invoice. Freeze and disclose this convention in formal results.
 
 Follow-up architecture (not implemented here): separate usage adapters from a
 versioned, externally configurable price schedule and the budget controller.
@@ -234,16 +225,30 @@ price schedule for a benchmark edition; record raw telemetry and the schedule
 identifier, and reconcile native reported cost for diagnostics rather than
 silently changing the benchmark prices. Unknown pricing/usage fails closed.
 
-For open-weight LLMs served by a paid inference API, apply that declared provider's
-fixed published reference token schedule. For self-hosted inference, use allocated
-serving accelerator wall-clock hours times a fixed rental rate instead of an
-arbitrary token price; log tokens/throughput as measurements. The total research
-cost then includes the experiment H100 plus the separate inference resource pool;
-if a single allocation is shared, count its rent only once. Record accelerator
-SKU/count, allocation window, rate, serving configuration and any shared-server
-allocation policy. Do not charge both a synthetic token price and GPU rent for
-the same local inference. These are future backend additions, not supported by
-this PR's current hosted Claude/Codex adapters.
+For open-weight models (hosted or self-hosted), use a frozen OpenRouter standard
+paid list-price schedule for the exact model ID, independent of serving backend.
+Select and document a reference provider/tier once per model when routes differ;
+no live cheapest-route lookup, free endpoints, promotional prices or discounts.
+Record the model slug, endpoint/provider, snapshot date, source URL, currency
+and explicit per-token price fields (including cache reads/writes if applicable).
+No OpenRouter inference requests are required for local deployments.
+
+Use server-side per-request token telemetry, counting reasoning output exactly
+once. To avoid making physical KV-cache capacity or eviction a scoring variable
+for open-weight models, the default reference policy prices all prompt tokens
+at the uncached input rate; log actual cache hits separately. A future
+standardized logical caching policy may enable OpenRouter reference cache
+discounts only when it is independent of the serving infrastructure. Apply the
+same open-weight policy to hosted and local runs. Do not invent a price for a
+model without a paid reference listing; require an explicit benchmark decision.
+
+Charge only the existing allocated research H100 time in addition to reference
+token spend, not separate serving GPU rent. Record serving GPU type/count,
+runtime, latency, quantization, batching and throughput for reproducibility, not
+as additional budget charges. Faster inference can still reduce the research
+H100 occupancy cost; a token reference isolates price, not all latency effects.
+These are future backend additions, not supported by this PR's current hosted
+Claude/Codex adapters.
 
 ## Acceptance
 
