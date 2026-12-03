@@ -31,7 +31,7 @@ echo "[run] $name: $AGENT_KIND on $task (research seconds: ${research_seconds:-u
 trial_pid=$!
 until $DOCKER ps --format '{{.Names}}' | grep -q "^run-$name$" || ! kill -0 $trial_pid 2>/dev/null; do sleep 5; done
 "$here/snapshot.sh" "$name" "$out" > "$out/snapshot.log" 2>&1 &
-trial_rc=0; wait "$trial_pid" || trial_rc=$?
+wait "$trial_pid" || true
 wait || true
 echo "[run] $(($(wc -l < "$out/snapshots/index.tsv" 2>/dev/null || echo 1) - 1)) snapshot(s) kept"
 trial="$EVAL_ROOT/trials/$name"
@@ -75,5 +75,7 @@ if [ -f "$out/reward-grace.json" ]; then echo "[run] submission window (not rese
 # report an invalid or missing ledger as a successful budgeted evaluation.
 if [ -n "$API_BUDGET_USD" ]; then
   python3 "$here/harbor_ext/budget.py" check "$out/budget.json"
-  [ "$trial_rc" -eq 0 ] || exit "$trial_rc"
+  # The research trial intentionally defers Harbor verification; the independent
+  # verifier result, not Harbor's deferred-verifier exit code, is authoritative.
+  [ -s "$out/reward.json" ] || { echo "[budget] independent verification failed" >&2; exit 1; }
 fi

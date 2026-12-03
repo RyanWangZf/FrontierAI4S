@@ -47,6 +47,48 @@ Then `runner/selftest.sh`.
 
 ## Running
 
+### API-budget-constrained research (optional)
+
+The existing time-only setup is unchanged. To cap the agent at a $200 estimated
+API-equivalent budget while keeping one H100 per task, omit HOURS entirely:
+
+```bash
+AGENT_KIND=claude-code API_BUDGET_USD=200 GPUS=1 runner/run.sh TASK
+AGENT_KIND=codex API_BUDGET_USD=200 GPUS=1 runner/run.sh TASK
+```
+
+Set `HOURS=48` as well only if a wall-clock limit is desired; the first constraint
+reached stops research. When neither constraint is set, the legacy 24 h default
+applies. `API_BUDGET_HEADROOM_USD` optionally overrides the default 5% reserve.
+Budget mode requires `GRACE_SECONDS=0`, a new trial name, Codex 0.160.1 or Claude
+Code 2.1.319, and a supported model (see `harbor_ext/budget.py`). GPU-hours and
+GPU costs are out of scope. The independent verifier still runs afterwards.
+
+Results include `budget.json` and `budget-usage.jsonl`. Invalid/over-budget runs
+may still have a reward but exit nonzero. This is a telemetry-based estimated API
+cost bound, not a hard cap on a provider bill. Codex uses standard list prices
+and assumes 30-minute cache writes; its budget mode disables child model agents
+and fast mode. Claude uses its pinned CLI's native cost estimate. Interrupted
+requests can have unreported costs; the report flags this uncertainty. See
+[API_BUDGET.md](API_BUDGET.md) for the contract and limitations.
+
+Offline tests (no Docker, API keys, GPU or model calls):
+
+```bash
+python3 -m unittest discover -s runner/tests -v
+```
+
+Live smoke (small paid API budget; no GPU):
+
+```bash
+AGENT_KIND=codex API_BUDGET_USD=0.25 runner/selftest.sh
+AGENT_KIND=claude-code API_BUDGET_USD=0.25 runner/selftest.sh
+```
+
+Choose a smoke budget that lets the selected model publish at least once; an
+underspend due to the existing quick-exit guard is not a cutoff test.
+
+
 ```bash
 export EVAL_ROOT=/persistent/frontierai4s MOUNT_ROOTS="/data /opt/codex-0.160.1" CODEX_PKG=/opt/codex-0.160.1
 AGENT_KIND=codex HOURS=24 runner/run.sh genome-sequence-to-function

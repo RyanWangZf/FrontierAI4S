@@ -1,6 +1,7 @@
 # API-budget-constrained autoresearch (proposal)
 
-Status: design for implementation; the current runner does not yet support these options.
+Status: implementation in this PR; offline tests included, live pinned-harness
+smoke tests still required before treating $200 runs as validated.
 
 ## Goal
 
@@ -50,7 +51,8 @@ AGENT_KIND=codex API_BUDGET_USD=200 GPUS=1 runner/run.sh TASK
   calls, compaction, retry-related billable usage and any allowed child model calls
   count against it. Never reset on restart, retry or resume; refuse reuse of an
   existing trial name unless ledger continuity is verified.
-- Use a conservative, documented stop threshold below the nominal budget to absorb
+- Use a conservative, documented stop threshold below the nominal budget (5%
+  by default, configurable with `API_BUDGET_HEADROOM_USD`) to absorb
   in-flight usage and telemetry delay. Record the threshold and actual observed
   overshoot/undershoot; do not present it as a guaranteed hard cap. No paid calls
   after a budget stop, including finalization calls. An over-budget run is flagged
@@ -67,8 +69,10 @@ ledger and stopping policy in a new `runner/harbor_ext/budget.py` (or a small mo
 with that responsibility). Keep provider-specific accounting/command changes in
 `claude_continue.py` and `codex_continue.py`.
 
-The controller owns cumulative accounting and stop decisions outside the agent's
-writable research workspace, with one isolated ledger per trial. Reuse the existing
+The controller is uploaded by the runner as a standalone Python supervisor in
+/tmp, outside the agent's research workspace. It writes one ledger per trial in
+Harbor's agent log directory, launches the original CLI commands and monitors
+telemetry. This location is not a security boundary against an adversarial agent. Reuse the existing
 Harbor execution and artifact collection path: stop the active CLI, prevent its
 resume loop, stop remaining research processes, and preserve the last complete
 published submission for independent scoring. Do not stop the entire runner before
@@ -78,6 +82,10 @@ budget termination distinguishable from an infrastructure/CLI error.
 
 Do not introduce a separate research harness or change the agent's permissions,
 offline endpoint policy, or normal execution semantics for uncapped trials.
+The budget-specific entrypoint patches only Harbor 0.23.0's research timeout
+computation; the supervisor implements an explicit HOURS deadline if supplied.
+The process supervisor uses Linux child-subreaper support to terminate orphaned
+research jobs before Harbor collects the final submission.
 Retain the raw usage events, and do not expose credentials or write them to logs.
 
 ### Claude Code
@@ -107,12 +115,11 @@ Keep `codex exec` and `codex exec resume --last` in the existing Harbor adapter.
 The documented JSONL stream has `turn.completed.usage`, but one exec can make many
 model calls before completing. That event alone cannot bound long-running research.
 
-For the pinned Codex 0.160.1, validate the live rollout JSONL
+For the pinned Codex 0.160.1, use the live rollout JSONL
 (`$CODEX_HOME/sessions/.../rollout-*.jsonl`) `event_msg/token_count` schema, and
 monitor it while the invocation is running (not just between resumes). If the
-pinned binary does not provide reliable live accounting, use its supported
-app-server token-usage notification or fail closed; do not silently fall back
-to end-of-turn-only monitoring. Preserve the existing harness and resume semantics.
+pinned binary does not provide reliable live accounting, fail closed; the
+implementation does not fall back to end-of-turn-only monitoring. Preserve the existing harness and resume semantics.
 
 Use `total_token_usage` deltas with per-thread identity and persisted baselines;
 do not sum cumulative snapshots or count the final exec summary again. Check
@@ -121,9 +128,13 @@ counter continuity across resume/compaction, and reconcile with the final
 (including reasoning tokens, without double-counting), and any cache-write or
 other billable fields supported by the pinned version. Price each actual model and
 service tier using a versioned explicit rate table, normalized to USD per million
-tokens. Reject unknown models, price components or unaccounted reroutes. Account
-for every allowed child thread; if not possible, explicitly disable child model
-agents in budget mode and disclose that experimental difference.
+tokens. Reject unknown models, price components or unaccounted reroutes. Budget mode disables Codex multi-agent and fast-mode features; multiple
+rollout threads or an observed model reroute invalidate accounting. This is an
+experimental difference from the uncapped runner. The pinned price schedule
+uses standard rates and 30-minute cache-write pricing; long-context premiums
+are applied per observed request. Other retention modes, unobservable model
+routing, retry charges or compaction calls absent from CLI telemetry cannot be
+reconciled to an invoice.
 
 On crossing the stop threshold, interrupt the running Codex invocation and block
 all further resumes, even if it was inside a long tool-use turn. Collect final
@@ -151,7 +162,11 @@ equivalent) with the final artifacts, including:
   allocation metadata unchanged; no new GPU-hour fields;
 - timestamps, per-call or per-thread accounting identity, stop reason
   (`api_budget`, `time_limit`, `agent_exit`, `accounting_error`,
-  `infrastructure_error`), accounting completeness and budget validity.
+  `infrastructure_error`), accounting completeness and estimated budget validity; an explicit
+  inflight_usage_uncertain flag when a running invocation was interrupted.
+  Completeness means emitted events were parsed and reconciled (if a final
+  summary is available), not proof that an in-flight request incurred no
+  further charge.
 
 Keep `reward.json`, snapshots, and the verifier pipeline unchanged. A stopped
 trial still scores the last complete published submission. No package or missing

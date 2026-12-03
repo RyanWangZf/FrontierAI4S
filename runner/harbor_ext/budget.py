@@ -252,6 +252,7 @@ class Ledger:
             "accounting_complete": self.complete,
             "inflight_usage_uncertain": self.interrupted,
             "budget_valid": self.complete and self.cost <= self.limit and self.reason in ("api_budget", "time_limit", "agent_exit"),
+            "cost_basis": "estimated list-price-equivalent; not provider-billed cost",
             "detail": self.detail,
         }
         tmp = self.report.with_suffix(".tmp")
@@ -288,6 +289,13 @@ class ClaudeMeter:
                 raise AccountingError("Claude result lacks per-model usage")
             if cost == ZERO:
                 raise AccountingError("Claude returned zero estimated cost")
+            # Native pricing is the source of truth for this pinned CLI; its
+            # per-model estimate must reconcile with the session estimate.
+            if all(isinstance(v, dict) and "costUSD" in v for v in usage.values()):
+                modeled = sum((decimal(v["costUSD"], "Claude model cost", allow_zero=True)
+                               for v in usage.values()), ZERO)
+                if abs(modeled-cost) > Decimal("0.00001"):
+                    raise AccountingError("Claude model costs disagree with result cost")
             self.session = session
             self.result = obj
             self.ledger.record(cost-self.ledger.cost, provider="anthropic",
@@ -343,6 +351,8 @@ class CodexMeter:
                     if payload.get("service_tier") not in (None, "default", "standard", "auto"):
                         raise AccountingError("unsupported Codex service tier")
                     self.model = model_id(model)
+                elif obj.get("type") == "event_msg" and payload.get("type") == "model_reroute":
+                    raise AccountingError("Codex model rerouted; cannot attribute all API usage")
                 elif obj.get("type") == "event_msg" and payload.get("type") == "token_count":
                     info = payload.get("info")
                     if not info:
@@ -481,8 +491,11 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
             if not home:
                 raise AccountingError("Harbor CODEX_HOME missing")
             meter = CodexMeter(ledger, cfg["output"], home)
-        if meter.tail.path.exists() if isinstance(meter, ClaudeMeter) else meter.output.path.exists():
+        output = meter.tail if isinstance(meter, ClaudeMeter) else meter.output
+        if output.path.exists():
             raise AccountingError("existing agent output in new budget trial")
+        if isinstance(meter, CodexMeter) and list(meter.root.rglob("rollout-*.jsonl")):
+            raise AccountingError("pre-existing Codex session in new budget trial")
         deadline = ledger.start + int(cfg["seconds"]) if cfg.get("seconds") else None
         while True:
             if ledger.cost >= ledger.threshold:
@@ -540,7 +553,7 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
             if quick >= quick_limit:
                 reason, complete = "agent_exit", True
                 break
-    except (AccountingError, OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (AccountingError, OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as exc:
         reason, complete = "accounting_error", False
         ledger.detail = str(exc)
         print("[budget] " + str(exc), file=sys.stderr, flush=True)
@@ -554,7 +567,7 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
         if meter is not None:
             try:
                 meter.poll(final=True)
-            except (AccountingError, OSError, ValueError) as exc:
+            except (AccountingError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
                 reason, complete = "accounting_error", False
                 ledger.detail = str(exc)
         ledger.reason, ledger.complete = reason, complete
