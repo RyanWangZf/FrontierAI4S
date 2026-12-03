@@ -18,15 +18,28 @@ excluded. Record authentication mode (not credentials) and the price schedule.
 
 Proposed invocation:
 ```bash
-AGENT_KIND=claude-code API_BUDGET_USD=200 HOURS=48 GPUS=1 GRACE_SECONDS=0 runner/run.sh TASK
-AGENT_KIND=codex API_BUDGET_USD=200 HOURS=48 GPUS=1 GRACE_SECONDS=0 runner/run.sh TASK
+AGENT_KIND=claude-code API_BUDGET_USD=200 GPUS=1 runner/run.sh TASK
+AGENT_KIND=codex API_BUDGET_USD=200 GPUS=1 runner/run.sh TASK
 ```
 
 - `API_BUDGET_USD`: optional finite positive decimal. Unset/empty preserves existing
   behavior, including existing grace behavior. Reject invalid values, unsupported
   agents, incompatible CLI versions, and unknown prices before invoking the model.
-- `HOURS`: existing independent wall-clock backstop; the first limit reached ends
-  research. Use 48 h and one H100 for the proposed $200 experiment.
+- `HOURS`: optional independent wall-clock constraint. If a budget is set and HOURS
+  is unset/empty, run without a research wall-clock limit; do not inject the legacy
+  24 h default. If both are explicitly set, stop at the first limit reached. If
+  neither is set, preserve the legacy 24 h default. Explicit HOURS must be finite
+  and positive. The proposed $200 experiment is cost-only, with one H100 per trial.
+- Supported modes: time-only (HOURS=48), cost-only (API_BUDGET_USD=200), and joint
+  (both explicitly set). In cost-only mode ensure Harbor does not silently apply
+  its task or default agent timeout: inspect the pinned 0.23.0 timeout path and
+  explicitly disable/bypass the research deadline as needed. Do not replace it
+  with a large finite magic timeout. Setup/verifier timeouts and infrastructure
+  failure detection are separate and remain in place. If the pinned runner cannot
+  implement this safely, fail before paid calls rather than silently time-cap it.
+  A long local experiment can outlast other agents; report elapsed wall time and
+  GPU-hours as outcomes, not constraints. Do not force spending the entire budget
+  on a failed or stalled run.
 - Initial budget mode requires `GRACE_SECONDS=0`: no extra model spend after the
   research cutoff. A future reserved submission allowance must be inside the $200.
 - Do not tell the agent the budget or alter its normal research/resume prompts.
@@ -43,8 +56,9 @@ AGENT_KIND=codex API_BUDGET_USD=200 HOURS=48 GPUS=1 GRACE_SECONDS=0 runner/run.s
 
 ## Runner integration
 
-Keep shared configuration in `runner/config.sh`. Validate and propagate the budget
-and pinned price configuration in `runner/run_trial.sh`; check failures directly
+Keep shared configuration in `runner/config.sh`. Resolve the optional budget and
+HOURS consistently in `run.sh` and `run_trial.sh` (including the direct trial CLI),
+then validate and propagate the budget and pinned price configuration in `runner/run_trial.sh`; check failures directly
 rather than relying on exit status from process substitutions. Keep provider-neutral
 ledger and stopping policy in a new `runner/harbor_ext/budget.py` (or a small module
 with that responsibility). Keep provider-specific accounting/command changes in
@@ -129,7 +143,8 @@ Persist `results/NAME/budget.json` and a timestamped `budget-usage.jsonl` (or
 equivalent) with the final artifacts, including:
 - trial ID, harness/version, model(s), auth mode, pricing version/source;
 - requested budget, effective stop threshold, cumulative estimated USD, remaining
-  budget, overshoot, and raw/normalized token categories;
+  budget, overshoot, and raw/normalized token categories; nullable wall-clock
+  limit, constraint mode, actual elapsed research time and GPU allocation;
 - timestamps, per-call or per-thread accounting identity, stop reason
   (`api_budget`, `time_limit`, `agent_exit`, `accounting_error`,
   `infrastructure_error`), accounting completeness and budget validity.
@@ -150,9 +165,13 @@ and existing snapshot times; no leaderboard changes in this PR.
    exec completion, stops it, blocks subsequent resumes, preserves the last
    submission, and still invokes normal collection and verification.
 3. Verify uncapped runs produce their original commands and behavior, including
-   grace. Reject unsupported budgeted setups before paid calls.
+   grace and the legacy 24 h default when neither constraint is configured.
+   Verify cost-only runs have no hidden research timeout, joint runs stop at either
+   limit, and direct `run_trial.sh` invocation resolves constraints consistently.
+   Reject invalid constraints and unsupported budgeted setups before paid calls.
 4. Run the existing GPU-free `runner/selftest.sh` with each harness and a small
    budget (e.g. $0.25–$1 selected to allow the fixture to publish before cutoff).
+   Explicitly test cost-only mode rather than inheriting selftest.sh's default HOURS.
    Also run a deterministic forced cutoff and confirm the expected stop reason,
    no later model invocation, complete accounting, and reward 1 when a package
    exists. Record real CLI versions and usage logs; no full 20-task experiment.
