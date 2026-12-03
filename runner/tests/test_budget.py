@@ -78,6 +78,7 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(budget.constraints("codex", model, "", "")[2], 86400)
         self.assertEqual(budget.constraints("codex", model, "200", ""), (Decimal(200), Decimal(10), None))
         self.assertEqual(budget.constraints("codex", model, "200", "48")[2], 172800)
+        self.assertEqual(budget.constraints("codex", model, "200", "", codex_version="0.163.0")[2], None)
         for value in ("nan", "inf", "-1", "0", "oops"):
             with self.subTest(value=value), self.assertRaises(budget.AccountingError):
                 budget.constraints("codex", model, value, "")
@@ -205,7 +206,10 @@ import json, os, pathlib, sys, time
 from decimal import Decimal
 kind = pathlib.Path(sys.argv[0]).name
 if "--version" in sys.argv:
-    print("codex-cli 0.160.1" if kind == "codex" else "2.1.319 (Claude Code)")
+    print("codex-cli 0.163.0" if kind == "codex" else "2.1.400 (Claude Code)")
+    sys.exit(0)
+if "--help" in sys.argv:
+    print("--json --max-budget-usd --output-format --continue --include-partial-messages --disallowedTools")
     sys.exit(0)
 root = pathlib.Path(os.environ["FAKE_ROOT"])
 calls = root/"calls.jsonl"
@@ -285,6 +289,7 @@ class SupervisorTests(unittest.TestCase):
         result, report, calls, ledger, _ = self.run_case("claude-code")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(report["stop_reason"], "api_budget")
+        self.assertEqual(report["cli_version"], "2.1.400")
         self.assertEqual(report["api_cost_usd"], .96)
         self.assertEqual([Decimal(c[c.index("--max-budget-usd")+1]) for c in calls],
                          [Decimal(".95"), Decimal(".65"), Decimal(".15")])
@@ -307,6 +312,7 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(report["stop_reason"], "api_budget")
         self.assertEqual(report["api_cost_usd"], .95)
+        self.assertEqual(report["cli_version"], "0.163.0")
         self.assertIsNone(report["wall_clock_limit_seconds"])
         self.assertTrue(report["inflight_usage_uncertain"])
         self.assertEqual(len(calls), 1)

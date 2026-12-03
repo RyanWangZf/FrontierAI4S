@@ -11,6 +11,7 @@ import ctypes
 from decimal import Decimal, InvalidOperation
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import signal
@@ -38,8 +39,7 @@ CLAUDE_STREAM_RATES = {
     "claude-sonnet-5-5": ("2", "2.5", "4", ".10", "10"),
 }
 DEFAULT_GPU_HOURLY_RATE = "2.50"
-CODEX_VERSION = "0.160.1"
-CLAUDE_VERSION = "2.1.319"
+
 TOKEN_FIELDS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens",
                 "output_tokens", "reasoning_output_tokens")
 ZERO = Decimal(0)
@@ -64,8 +64,8 @@ def model_id(model):
     return model.split("/")[-1]
 
 
-def constraints(kind, model, budget, hours, grace="0", headroom="", codex_version=CODEX_VERSION):
-    """Resolve legacy time default only when no API budget is specified."""
+def constraints(kind, model, budget, hours, grace="0", headroom="", codex_version=""):
+    """Resolve legacy time default; codex_version is informational, not a gate."""
     if budget:
         limit = decimal(budget, "API_BUDGET_USD")
         reserve = decimal(headroom, "API_BUDGET_HEADROOM_USD", allow_zero=True) if headroom else limit * Decimal(".05")
@@ -74,8 +74,8 @@ def constraints(kind, model, budget, hours, grace="0", headroom="", codex_versio
         if decimal(grace, "GRACE_SECONDS", allow_zero=True) != 0:
             raise AccountingError("Budget mode requires GRACE_SECONDS=0")
         if kind == "codex":
-            if model_id(model) not in RATES or codex_version != CODEX_VERSION:
-                raise AccountingError("Budget mode requires a priced Codex model and Codex " + CODEX_VERSION)
+            if model_id(model) not in RATES:
+                raise AccountingError("Budget mode requires a priced Codex model")
         elif kind == "claude-code":
             if model_id(model) not in CLAUDE_MODELS:
                 raise AccountingError("Budget mode requires a supported Claude Code model")
@@ -95,7 +95,7 @@ def constraints(kind, model, budget, hours, grace="0", headroom="", codex_versio
 
 
 def resolve_budget(kind, model, api_budget, hours, grace="0", api_headroom="",
-                   codex_version=CODEX_VERSION, *, total="", total_headroom="",
+                   codex_version="", *, total="", total_headroom="",
                    gpu_rate="", gpus="task"):
     """Separate API-only and total modes; the latter requires one allocated H100."""
     if total:
@@ -306,7 +306,9 @@ class Ledger:
             "model": self.cfg["model"],
             "cli_version": self.version,
             "auth_mode": self.cfg["auth_mode"],
-            "price_version": PRICE_VERSION if kind == "codex" else "claude-code-native-" + CLAUDE_VERSION,
+            "price_version": PRICE_VERSION if kind == "codex" else "claude-code-native-" + (self.version or "unknown"),
+            "live_price_version": "anthropic-standard-2026-12-03" if kind == "claude-code" and self.gpu_rate else None,
+            "live_price_rates_usd_per_million": CLAUDE_STREAM_RATES if kind == "claude-code" and self.gpu_rate else None,
             "price_source": PRICE_SOURCE if kind == "codex" else "https://code.claude.com/docs/en/agent-sdk/cost-tracking",
             "price_rates_usd_per_million": RATES if kind == "codex" else None,
             "budget_kind": self.budget_kind,
@@ -459,7 +461,7 @@ class ClaudeMeter:
                 raise AccountingError("Claude result lacks per-model usage")
             if cost == ZERO:
                 raise AccountingError("Claude returned zero estimated cost")
-            # Native pricing is the source of truth for this pinned CLI; its
+            # Native pricing is the source of truth for the CLI; its
             # per-model estimate must reconcile with the session estimate.
             if not all(isinstance(v, dict) and "costUSD" in v and v.get("costBasis") == "list"
                        for v in usage.values()):
@@ -639,12 +641,28 @@ def stop_children(proc):
             break
 
 
-def check_cli(kind):
-    binary, expected = ("codex", CODEX_VERSION) if kind == "codex" else ("claude", CLAUDE_VERSION)
+def check_cli(kind, *, total=False):
+    """Record actual CLI version; validate capabilities rather than a release pin.
+
+    Help checks are non-billable. The live meters validate usage shape and
+    reconciliation separately; advertised flags alone are not proof of compatible
+    accounting semantics.
+    """
+    binary = "codex" if kind == "codex" else "claude"
     result = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=30, check=True)
-    if expected not in (result.stdout + " " + result.stderr).split():
-        raise AccountingError(f"budget mode requires {binary} {expected}")
-    return expected
+    match = re.search(r"\b\d+\.\d+\.\d+(?:[-+][\w.\-]+)?\b", result.stdout + " " + result.stderr)
+    if not match:
+        raise AccountingError(f"could not identify {binary} CLI version")
+    args = [binary, "exec", "--help"] if kind == "codex" else [binary, "--help"]
+    help_result = subprocess.run(args, capture_output=True, text=True, timeout=30, check=True)
+    help_text = help_result.stdout + " " + help_result.stderr
+    required = ("--json",) if kind == "codex" else ("--max-budget-usd", "--output-format", "--continue")
+    if kind == "claude-code" and total:
+        required += ("--include-partial-messages", "--disallowedTools")
+    missing = [flag for flag in required if flag not in help_text]
+    if missing:
+        raise AccountingError(f"{binary} is missing required budget capabilities: {', '.join(missing)}")
+    return match.group(0)
 
 
 def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
@@ -662,7 +680,7 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
     previous = {sig: signal.signal(sig, interrupted) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
         enable_subreaper()
-        ledger.version = check_cli(cfg["kind"])
+        ledger.version = check_cli(cfg["kind"], total=ledger.budget_kind == "total")
         ledger.write()
         if cfg["kind"] == "claude-code":
             meter = ClaudeMeter(ledger, cfg["output"])

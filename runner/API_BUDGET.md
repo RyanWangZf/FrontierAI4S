@@ -1,7 +1,8 @@
 # Cost-budget-constrained autoresearch
 
 Status: implementation in this PR; offline tests included, live pinned-harness
-smoke tests still required before treating $200 runs as validated.
+smoke tests still required before treating $200 runs as validated. CLI versions
+are recorded, not locked; require compatible flags and telemetry.
 
 ## Goal
 
@@ -41,8 +42,10 @@ AGENT_KIND=codex API_BUDGET_USD=200 GPUS=1 runner/run.sh TASK
   be finite and positive. `TOTAL_BUDGET_HEADROOM_USD` overrides the 5% reserve.
 - `API_BUDGET_USD`: optional API-only constraint, mutually exclusive with total
   mode. Unset both budgets to preserve existing behavior, including grace.
-  Reject invalid values, unsupported agents, incompatible CLI versions, and
-  unknown prices before invoking the model.
+  Reject invalid values, unsupported agents, missing CLI capabilities, and
+  unknown requested-model prices before invoking the model. Do not require an
+  exact CLI release. Validate usage schema, counters and reconciliation at runtime;
+  each new CLI/accounting behavior still needs a live smoke test before evaluation.
 - `HOURS`: optional independent wall-clock constraint. If a budget is set and HOURS
   is unset/empty, run without a research wall-clock limit; do not inject the legacy
   24 h default. If both are explicitly set, stop at the first limit reached. If
@@ -147,10 +150,10 @@ Keep `codex exec` and `codex exec resume --last` in the existing Harbor adapter.
 The documented JSONL stream has `turn.completed.usage`, but one exec can make many
 model calls before completing. That event alone cannot bound long-running research.
 
-For the pinned Codex 0.160.1, use the live rollout JSONL
+Use the Codex live rollout JSONL
 (`$CODEX_HOME/sessions/.../rollout-*.jsonl`) `event_msg/token_count` schema, and
 monitor it while the invocation is running (not just between resumes). If the
-pinned binary does not provide reliable live accounting, fail closed; the
+installed binary does not provide reliable live accounting, fail closed; the
 implementation does not fall back to end-of-turn-only monitoring. Preserve the existing harness and resume semantics.
 
 Use `total_token_usage` deltas with per-thread identity and persisted baselines;
@@ -206,6 +209,41 @@ trial still scores the last complete published submission. No package or missing
 usage remains an explicit failure; do not fabricate a reward or valid cost.
 A later leaderboard can plot reward versus cumulative USD using the usage ledger
 and existing snapshot times; no leaderboard changes in this PR.
+
+## Pricing policy and future local inference
+
+The benchmark budget uses a reference cost, not the participant's invoice or
+subscription allowance. Provider API list-price equivalent is the hosted-model
+reference for both API-key and subscription authentication; record the actual
+auth mode and do not claim the reference cost represents subscription credits.
+In particular, Codex subscription credit billing has no separate cache-write
+charge, while the API can charge for cache writes. A price-equivalent score and
+a subscription's actual bill are different metrics. Never invent usage when the
+subscription does not expose a required category. Claude native cost estimates
+may vary with the installed CLI price table, and current streaming estimates use
+a separate fixed table; record both and validate against a common reference
+schedule before comparing releases. OpenAI's current code assumes 30m cache
+writes when a nonzero write count is reported, so longer retention is not yet
+priced exactly. Verify TTL or explicitly constrain it before a formal rollout.
+
+Follow-up architecture (not implemented here): separate usage adapters from a
+versioned, externally configurable price schedule and the budget controller.
+Normalize provider-specific uncached input, cache reads, cache writes with TTL,
+output (including reasoning once), other billable usage, model and tier. Pin the
+price schedule for a benchmark edition; record raw telemetry and the schedule
+identifier, and reconcile native reported cost for diagnostics rather than
+silently changing the benchmark prices. Unknown pricing/usage fails closed.
+
+For open-weight LLMs served by a paid inference API, apply that declared provider's
+fixed published reference token schedule. For self-hosted inference, use allocated
+serving accelerator wall-clock hours times a fixed rental rate instead of an
+arbitrary token price; log tokens/throughput as measurements. The total research
+cost then includes the experiment H100 plus the separate inference resource pool;
+if a single allocation is shared, count its rent only once. Record accelerator
+SKU/count, allocation window, rate, serving configuration and any shared-server
+allocation policy. Do not charge both a synthetic token price and GPU rent for
+the same local inference. These are future backend additions, not supported by
+this PR's current hosted Claude/Codex adapters.
 
 ## Acceptance
 

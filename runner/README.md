@@ -68,8 +68,10 @@ Set `HOURS=48` as well only if a wall-clock limit is desired; the first constrai
 reached stops research. When neither a budget nor time limit is set, the legacy
 24 h default applies. `TOTAL_BUDGET_HEADROOM_USD` or `API_BUDGET_HEADROOM_USD`
 optionally overrides the corresponding default 5% reserve.
-Budget mode requires `GRACE_SECONDS=0`, a new trial name, Codex 0.160.1 or Claude
-Code 2.1.319, and a supported model (see `harbor_ext/budget.py`).
+Budget mode requires `GRACE_SECONDS=0`, a new trial name, a compatible Codex or
+Claude Code CLI, and a supported model (see `harbor_ext/budget.py`). CLI versions
+are recorded but not enforced; required flags and usage schema are checked.
+Run live acceptance with the installed version before official evaluations.
 
 Results include `budget.json` and `budget-usage.jsonl`, with API, GPU and total
 cost subtotals and the stop reason. Invalid/over-budget runs may still have a
