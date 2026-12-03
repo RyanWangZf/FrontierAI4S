@@ -80,7 +80,11 @@ cap on a provider bill. Codex uses standard list prices and assumes 30-minute
 cache writes. Its budget mode disables child model agents and fast mode. Claude
 uses raw streaming usage and fixed Anthropic reference prices in both budget
 modes; the native result reconciles token counts only, not dollar estimates.
-Child model agents and fast mode are disabled in budgeted mode. Interrupted
+Child model agents and fast mode are disabled in budgeted mode.
+Future hosted and local open-weight models use FrontierAI4S-defined token
+reference prices, informed by OpenRouter and frozen per benchmark edition,
+rather than a live provider quote or actual serving GPU rent. This policy
+does not yet add a local-model adapter. Interrupted
 requests can have unreported costs; the report flags this uncertainty. See
 [API_BUDGET.md](API_BUDGET.md) for the contract and limitations.
 

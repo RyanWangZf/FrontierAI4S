@@ -225,22 +225,29 @@ price schedule for a benchmark edition; record raw telemetry and the schedule
 identifier, and reconcile native reported cost for diagnostics rather than
 silently changing the benchmark prices. Unknown pricing/usage fails closed.
 
-For open-weight models (hosted or self-hosted), use a frozen OpenRouter standard
-paid list-price schedule for the exact model ID, independent of serving backend.
-Select and document a reference provider/tier once per model when routes differ;
-no live cheapest-route lookup, free endpoints, promotional prices or discounts.
-Record the model slug, endpoint/provider, snapshot date, source URL, currency
-and explicit per-token price fields (including cache reads/writes if applicable).
-No OpenRouter inference requests are required for local deployments.
+For open-weight models (hosted or self-hosted), FrontierAI4S defines and owns
+a fixed reference token price for each exact model ID, informed by publicly
+available standard paid OpenRouter prices. OpenRouter is a reference source,
+not the pricing authority, required inference provider, or a runtime dependency.
+The benchmark maintainers may select a representative reference price and
+round or normalize it, with a documented rationale; prices need not equal
+any single OpenRouter endpoint's quote. Avoid free endpoints, promotional
+prices and transient cheapest-route prices as the reference basis.
+Record the exact model ID, benchmark-defined input/output rates (USD per
+million tokens), pricing edition, reference sources and their observation date,
+and the rationale. Freeze the approved values for the benchmark edition;
+do not automatically update or fetch prices during a run. Models absent from
+OpenRouter may receive a benchmark-defined price with an explicit rationale
+and source evidence. No OpenRouter inference requests are required.
 
 Use server-side per-request token telemetry, counting reasoning output exactly
 once. To avoid making physical KV-cache capacity or eviction a scoring variable
 for open-weight models, the default reference policy prices all prompt tokens
 at the uncached input rate; log actual cache hits separately. A future
-standardized logical caching policy may enable OpenRouter reference cache
-discounts only when it is independent of the serving infrastructure. Apply the
-same open-weight policy to hosted and local runs. Do not invent a price for a
-model without a paid reference listing; require an explicit benchmark decision.
+standardized logical caching policy may enable benchmark-defined reference
+cache discounts only when it is independent of the serving infrastructure.
+Apply the same open-weight policy to hosted and local runs. Reject models
+without an explicitly approved reference price; do not infer prices at runtime.
 
 Charge only the existing allocated research H100 time in addition to reference
 token spend, not separate serving GPU rent. Record serving GPU type/count,
