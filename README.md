@@ -5,36 +5,91 @@
   </picture>
 </p>
 
-<p align="center"><strong>Benchmarking AI agents on frontier AI-for-science research</strong></p>
+<h1 align="center">Automating AI Research for Science</h1>
+
+<p align="center">An open-ended benchmark that turns frontier AI-for-science research challenges into executable environments for autoresearch.</p>
 
 <p align="center">
-  <a href="https://openssi.dev/frontier-ai4s/">Leaderboard</a> &nbsp;·&nbsp;
-  <a href="https://openssi.dev/frontier-ai4s/blog/introducing-frontierai4s/">Blog</a> &nbsp;·&nbsp;
-  <a href="https://openssi.dev/frontier-ai4s/environments/">Tasks</a> &nbsp;·&nbsp;
-  <a href="EVALUATING.md">Evaluate your agent</a>
+  <a href="https://openssi.dev/frontier-ai4s/"><img src="https://img.shields.io/badge/Website-Leaderboard-2457C5?style=flat" alt="Website and leaderboard"></a>
+  <a href="https://openssi.dev/frontier-ai4s/blog/introducing-frontierai4s/"><img src="https://img.shields.io/badge/Blog-Release-2457C5?style=flat" alt="Release blog"></a>
+  <a href="https://openssi.dev/frontier-ai4s/environments/"><img src="https://img.shields.io/badge/Research_Environments-20-2457C5?style=flat" alt="20 research environments"></a>
+  <a href="https://github.com/openssi-dev/frontierai4s-discoveries"><img src="https://img.shields.io/badge/Agent-Discoveries-2457C5?style=flat" alt="Agent discoveries"></a>
+  <a href="https://huggingface.co/openssi-dev"><img src="https://img.shields.io/badge/Hugging_Face-Data-F2B73F?style=flat&amp;logo=huggingface" alt="Hugging Face data"></a>
+  <a href="EVALUATING.md"><img src="https://img.shields.io/badge/Evaluation-Guide-2457C5?style=flat" alt="Evaluation guide"></a>
 </p>
 
-FrontierAI4S tests whether AI agents can automate the research and development of frontier AI-for-science systems.
-Each of its 20 tasks starts from a state-of-the-art method. For 48 hours an agent works alone in an offline container
-to build a model that rivals or surpasses the strongest in its field, such as AlphaFold&nbsp;3, AlphaQubit and
-WeatherNext&nbsp;2. An independent verifier then scores the last model it published on held-out data.
+## News
+
+- **November 2026** · [FrontierAI4S v0.1 launch announcement](https://openssi.dev/frontier-ai4s/blog/introducing-frontierai4s/).
+
+## Overview
+
+Can AI agents automate the discovery of the next generation science AI methods?
+
+**FrontierAI4S** is an open-ended benchmark for automating AI research for science. It challenges AI agents to develop new models, algorithms, and learning strategies that rival or surpass frontier methods such as AlphaFold 3, AlphaQubit, and RFdiffusion, across biology, medicine, physics, chemistry, materials science, and beyond.
+
+Each research problem is packaged into an executable research environment with:
+
+- **Research Problem:** an open-ended scientific AI challenge with a clearly defined research objective.
+- **Starting Recipe:** a reproducible implementation that serves as the starting point for research.
+- **Research Workspace:** datasets, dependencies, and development evaluation tools for iterative experimentation.
+- **Independent Verifier:** a sealed evaluation protocol that measures the submitted solution on held-out data.
+
+Within a specified compute and time budget, agents autonomously explore ideas, implement methods, conduct experiments, and iteratively improve their solutions.
+
+<p align="center">
+  <a href="https://openssi.dev/frontier-ai4s/blog/introducing-frontierai4s/">
+    <img src="docs/assets/research-environments.jpg" alt="A five-column mosaic of the 20 FrontierAI4S research environments, listed in the Research Environments section" width="900">
+  </a>
+</p>
+
+<p align="center"><sub><a href="docs/assets/research-environments-credits.md">Image credits</a></sub></p>
 
 ## Results
 
-<p align="center"><img src="docs/assets/score-over-time.png" alt="Mean normalized score over 48 hours of research for Claude Fable 5.2 and GPT-6 Astra" width="760"></p>
+In FrontierAI4S v0.1, we evaluated Claude Fable 5.2 and GPT-6 Astra across **20 research environments**, with **48 hours and a single H100 GPU per task and agent**. Our initial experiments involved over 2,000 H100 GPU-hours and $40K in estimated compute and API costs.
 
-Each task's score is rescaled linearly so that a trivial control scores 0, the frontier reference (the strongest
-existing model in the field) 0.5 and the metric's maximum 1; the overall score is the mean over the 20 tasks.
-Both agents improve well beyond the starting recipe, but on average they remain short of the frontier.
-Claude Fable 5.2 beats the frontier reference on 7 of the 20 tasks, GPT-6 Astra on 3.
+<p align="center">
+  <a href="docs/assets/score-over-time.png">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/score-over-time.png">
+      <img src="docs/assets/score-over-time.gif" alt="Autoresearch progress over 48 hours" width="760">
+    </picture>
+  </a>
+</p>
 
-<p align="center"><img src="docs/assets/score-per-task.png" alt="Normalized score per task after 48 hours for both agents" width="760"></p>
+**Key Findings:**
 
-Every session had one H100 for 48 hours: Codex with GPT-6 Astra and Claude Code with Claude Fable 5.2, both at the
-highest reasoning effort. The [leaderboard](https://openssi.dev/frontier-ai4s/) has the full results, and the
-[blog](https://openssi.dev/frontier-ai4s/blog/introducing-frontierai4s/) what the agents found.
+- **Claude Fable 5.2** surpasses the frontier on **7/20** research problems, and **GPT-6 Astra** on **3/20**.
+- Both agents substantially improve upon their starting recipes, but neither reaches the frontier on average.
+- Agents discover new architectures, training strategies, and domain-specific algorithms.
 
-## Tasks
+Normalized scores are anchored at 0 for the trivial control, 0.5 for the frontier reference, and 1 for the metric maximum.
+
+<p align="center">
+  <a href="docs/assets/score-per-task.png">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/score-per-task.png">
+      <img src="docs/assets/score-per-task.gif" alt="Final normalized scores for 20 tasks, highlighting the seven tasks where at least one agent surpassed the frontier" width="760">
+    </picture>
+  </a>
+</p>
+
+For full results and analysis, see our [Leaderboard](https://openssi.dev/frontier-ai4s/) and [Release Blog](https://openssi.dev/frontier-ai4s/blog/introducing-frontierai4s/).
+
+## Agent Discoveries
+
+We openly release methods discovered by AI agents in a dedicated repository, [**FrontierAI4S Discoveries**](https://github.com/openssi-dev/frontierai4s-discoveries), including source code, technical descriptions, evaluation results, and reproduction instructions.
+
+Below are three examples of agent-discovered methods that outperform their frontier references on FrontierAI4S v0.1.
+
+| Research Problem | Method | Key Innovation | Agent vs. Frontier |
+| --- | --- | --- | --- |
+| Crystal Structure Generation | [Wyckoff Consensus](https://github.com/openssi-dev/frontierai4s-discoveries/tree/main/crystal-structure-generation/wyckoff-consensus) | Crystal generation from scratch with symmetry-aware consensus selection. | **0.5076** vs. 0.3268 |
+| PDE Surrogate Modeling | [Symmetry-Averaged PDENet](https://github.com/openssi-dev/frontierai4s-discoveries/tree/main/pde-surrogate/symmetry-averaged-pdenet) | Symmetry-aware ensemble prediction for physical field forecasting. | **0.5109** vs. 0.3917 |
+| Quantum Error Correction | [Leakage-Aware Transfer Matrix](https://github.com/openssi-dev/frontierai4s-discoveries/tree/main/surface-code-decoding/leakage-aware-transfer-matrix) | Leakage-aware quantum error decoding using hidden Markov models. | **0.7694** vs. 0.7679 |
+
+## Research Environments
 
 | Field | Task | What the agent builds |
 | --- | --- | --- |
@@ -59,59 +114,53 @@ highest reasoning effort. The [leaderboard](https://openssi.dev/frontier-ai4s/) 
 |  | [Earth Observation](tasks/earth-observation-pretraining-transfer) | A satellite-image encoder, transferred to new mapping tasks |
 |  | [Time Series Forecasting](tasks/timeseries-forecasting) | One forecaster for series it has never seen |
 
-Every task is a [Harbor](https://www.harborframework.com/docs/tasks) task: an instruction, a container with the data, a
-reproduced baseline and a development evaluation, and a sealed verifier ([TASK_STANDARD.md](TASK_STANDARD.md)).
-Each task's budget and data are in [docs/TASKS.md](docs/TASKS.md).
 
-## Run an agent
+See the [task budgets and data](docs/TASKS.md) and the [environment and verifier standard](TASK_STANDARD.md).
 
-One command runs an agent session on a task, keeps every model the agent publishes, and scores the last one with the
-task's verifier. Codex, Claude Code and Antigravity (Gemini) are supported.
+## Quick Start
+
+Use a Linux host with Docker, the NVIDIA Container Toolkit, a GPU, and persistent disk space. This example uses Codex. Follow the [credential and Codex package setup](EVALUATING.md#2-install-and-check-about-15-minutes) before running the self-test.
 
 ```bash
 git clone https://github.com/openssi-dev/FrontierAI4S && cd FrontierAI4S
 docker build -f runner/Dockerfile.runner -t harbor-runner:0.23.0-bx runner
 export EVAL_ROOT=/large/persistent/disk/frontierai4s DOCKER=docker
-
-AGENT_KIND=codex runner/selftest.sh                       # install check, about 3 minutes, no GPU
-runner/prepare.sh pde-surrogate /data/pde-surrogate       # download and verify the task's data
-export MOUNT_ROOTS="$MOUNT_ROOTS /data"
-
-AGENT_KIND=codex       HOURS=48 runner/run.sh pde-surrogate
-AGENT_KIND=claude-code HOURS=48 runner/run.sh pde-surrogate
 ```
 
-| Setting | Default | What it sets |
-| --- | --- | --- |
-| `AGENT_KIND` | `codex` | `codex`, `claude-code` or `antigravity` |
-| `GPUS` | `task` | the GPUs in the task's `task.toml`, or a number (`GPUS=1` for the leaderboard's setting) |
-| `GPU_IDS` | GPU 0 | which GPUs the session uses; give parallel sessions different ones |
-| `HOURS` | `24` | research time (the leaderboard uses 48) |
-| `CODEX_MODEL`, `CODEX_REASONING` | `openai/gpt-6.1-sol`, `medium` | Codex's model and effort |
-| `CLAUDE_MODEL`, `CLAUDE_REASONING` | `anthropic/claude-opus-5-5`, Claude Code's default | Claude Code's model and effort |
-
-The agent needs its own credentials: a Codex login (`CODEX_PKG`, `auth.json`), `CLAUDE_CODE_OAUTH_TOKEN` or
-`ANTHROPIC_API_KEY` for Claude Code, or `GEMINI_API_KEY` for Antigravity; [EVALUATING.md](EVALUATING.md) shows how.
-Results land in `$EVAL_ROOT/results/NAME/`: `reward.json`, the final `submission/`, the agent's trajectory and notes,
-and every published version in `snapshots/`. `runner/score_snapshots.sh NAME 6` scores the snapshots for a reward curve.
-
-To reproduce the leaderboard, use its settings on all 20 tasks:
-`HOURS=48 GRACE_SECONDS=300 GPUS=1 AGENT_CPUS=22 AGENT_MEMORY_MB=229376`, one session per task and agent
-(64 CPUs and 128 GiB for four tasks; see [EVALUATING.md](EVALUATING.md)). An eight-GPU host runs eight sessions side by
-side with `GPU_IDS=0` … `GPU_IDS=7`. Prepared data for all tasks takes about 2–2.5 TB.
-
-## Layout
-
-```text
-tasks/<task>/        Harbor tasks (instruction, environment, tests, docs); see TASK_STANDARD.md
-runner/              one-command agent sessions, snapshots and scoring (Harbor 0.23)
-docs/                each task's budget and data, and the README images
-TASK_STANDARD.md     the task format: workspace, instruction, verifier, data
-EVALUATING.md        guide for running another agent or model and reporting the results
+```bash
+AGENT_KIND=codex runner/selftest.sh  # No GPU required. Expect reward 1.
+runner/prepare.sh surface-code-decoding /data/surface-code
+export MOUNT_ROOTS="$MOUNT_ROOTS /data"  # Keep the Codex package mount from setup.
+AGENT_KIND=codex GPUS=1 HOURS=24 runner/run.sh surface-code-decoding
 ```
+
+The [evaluation guide](EVALUATING.md) covers leaderboard settings, other agents, data access, and reporting. See the [runner reference](runner/README.md) for outputs and snapshot scoring.
 
 ## Data and licenses
 
-- **Data.** The prepared releases are public on Hugging Face under [openssi-dev](https://huggingface.co/openssi-dev). Each task's `environment/data/` records its sources, licenses and pinned revisions. The tasks redistribute no data. `runner/prepare.sh` downloads the prepared releases or runs the task's materializer.
+- **Data.** The prepared releases are public on Hugging Face under [openssi-dev](https://huggingface.co/openssi-dev). Each task's `environment/data/` records its sources, licenses and pinned revisions. `runner/prepare.sh` downloads the prepared releases or runs the task's materializer.
 - **MIMIC-IV.** natural-disease-progression needs PhysioNet-credentialed access to MIMIC-IV, and its derived data must not be redistributed.
 - **Vendored code** keeps its upstream license next to it.
+
+## Contributing
+
+Our goal is to advance scientific discovery through autoresearch. We welcome scientists, AI researchers, engineers, and industry partners to join us in this effort.
+
+- **Research Environments:** Bring frontier scientific research problems into FrontierAI4S and build new environments following our task standard.
+- **Autoresearch Agents:** Develop and evaluate more capable agents for scientific research.
+- **Scientific Validation:** Reproduce, validate, and build upon [agent-discovered methods](https://github.com/openssi-dev/frontierai4s-discoveries).
+- **Compute Sponsorship:** Support large-scale autoresearch experiments and accelerate scientific discovery.
+
+Interested in contributing or collaborating? Please [open an issue](https://github.com/openssi-dev/FrontierAI4S/issues) or reach out to [Weiwei Sun](mailto:sunnweiwei@gmail.com) or [Zifeng Wang](mailto:zifengwang.ai@gmail.com).
+
+If you find FrontierAI4S valuable, please consider giving us a star!
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=openssi-dev%2FFrontierAI4S&amp;type=date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=openssi-dev%2FFrontierAI4S&amp;type=date&amp;theme=dark">
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=openssi-dev%2FFrontierAI4S&amp;type=date&amp;theme=light">
+    <img src="https://api.star-history.com/chart?repos=openssi-dev%2FFrontierAI4S&amp;type=date&amp;theme=light" alt="GitHub star history for FrontierAI4S">
+  </picture>
+</a>

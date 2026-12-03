@@ -159,3 +159,12 @@ GPU type and count, and anything unusual (restarts, lost GPUs, quota errors, a t
 
 More detail: [runner/README.md](runner/README.md) (setup), [TASK_STANDARD.md](TASK_STANDARD.md) (task format), each
 task's `README.md` and `instruction.md`.
+
+## Repository layout
+
+| Path | Contents |
+| --- | --- |
+| [`tasks/<task>/`](tasks/) | Harbor task instructions, environments, and verifiers |
+| [`runner/`](runner/README.md) | Agent sessions, snapshots, and scoring with Harbor 0.23 |
+| [`docs/`](docs/) | Task budgets, data sources, and README figures |
+| [`TASK_STANDARD.md`](TASK_STANDARD.md) | Task format and workspace, verifier, and data contracts |
