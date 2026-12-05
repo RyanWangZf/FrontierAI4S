@@ -47,6 +47,64 @@ Then `runner/selftest.sh`.
 
 ## Running
 
+### Cost-budget-constrained research (optional)
+
+The existing time-only setup is unchanged. For the recommended $200 experiment,
+cap the sum of agent API-equivalent cost and allocated H100 rental time:
+
+```bash
+AGENT_KIND=claude-code TOTAL_BUDGET_USD=200 GPUS=1 runner/run.sh TASK
+AGENT_KIND=codex TOTAL_BUDGET_USD=200 GPUS=1 runner/run.sh TASK
+```
+
+`GPU_HOURLY_RATE_USD` defaults to 2.50 in total mode. This is a fixed benchmark
+rate, not a live cloud quote. All elapsed research time counts, including idle,
+CPU work and waiting for the LLM. Setup outside the budget supervisor, data
+preparation and independent verification are excluded. Supply a physical H100;
+the runner requires GPUS=1 but does not validate the GPU's SKU. For an API-only
+ablation use `API_BUDGET_USD=200` instead (not both).
+
+Set `HOURS=48` as well only if a wall-clock limit is desired; the first constraint
+reached stops research. When neither a budget nor time limit is set, the legacy
+24 h default applies. `TOTAL_BUDGET_HEADROOM_USD` or `API_BUDGET_HEADROOM_USD`
+optionally overrides the corresponding default 5% reserve.
+Budget mode requires `GRACE_SECONDS=0`, a new trial name, a compatible Codex or
+Claude Code CLI, and a supported model (see `harbor_ext/budget.py`). CLI versions
+are recorded but not enforced; required flags and usage schema are checked.
+Run live acceptance with the installed version before official evaluations.
+
+Results include `budget.json` and `budget-usage.jsonl`, with API, GPU and total
+cost subtotals and the stop reason. Invalid/over-budget runs may still have a
+reward but exit nonzero. This is an estimated research cost bound, not a hard
+cap on a provider bill. Codex uses standard list prices and assumes 30-minute
+cache writes. Its budget mode disables child model agents and fast mode. Claude
+uses raw streaming usage and fixed Anthropic reference prices in both budget
+modes; the native result reconciles token counts only, not dollar estimates.
+Child model agents and fast mode are disabled in budgeted mode.
+Future hosted and local open-weight models use FrontierAI4S-defined token
+reference prices, informed by OpenRouter and frozen per benchmark edition,
+rather than a live provider quote or actual serving GPU rent. This policy
+does not yet add a local-model adapter. Interrupted
+requests can have unreported costs; the report flags this uncertainty. See
+[API_BUDGET.md](API_BUDGET.md) for the contract and limitations.
+
+Offline tests (no Docker, API keys, GPU or model calls):
+
+```bash
+python3 -m unittest discover -s runner/tests -v
+```
+
+Live smoke (small paid API budget; no GPU):
+
+```bash
+AGENT_KIND=codex API_BUDGET_USD=0.25 runner/selftest.sh
+AGENT_KIND=claude-code API_BUDGET_USD=0.25 runner/selftest.sh
+```
+
+Choose a smoke budget that lets the selected model publish at least once; an
+underspend due to the existing quick-exit guard is not a cutoff test.
+
+
 ```bash
 export EVAL_ROOT=/persistent/frontierai4s MOUNT_ROOTS="/data /opt/codex-0.160.1" CODEX_PKG=/opt/codex-0.160.1
 AGENT_KIND=codex HOURS=24 runner/run.sh genome-sequence-to-function

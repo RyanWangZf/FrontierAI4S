@@ -5,7 +5,7 @@ REPO_ROOT="$(cd "$HARNESS_DIR/.." && pwd)"
 TASKS_DIR="${TASKS_DIR:-$REPO_ROOT/tasks}"
 RUNNER_IMAGE="${RUNNER_IMAGE:-harbor-runner:0.23.0-bx}"
 # sudo resets the environment; keep the credentials that are forwarded by name (-e NAME).
-DOCKER="${DOCKER:-sudo -n --preserve-env=GEMINI_API_KEY,GOOGLE_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,ANTHROPIC_API_KEY,HF_TOKEN docker}"
+DOCKER="${DOCKER:-sudo -n --preserve-env=GEMINI_API_KEY,GOOGLE_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,ANTHROPIC_API_KEY,HF_TOKEN,TORCH_CUDA_INDEX docker}"
 ENVS_DIR="${ENVS_DIR:-$EVAL_ROOT/envs}"                 # <task>.env written by prepare.sh
 # Agent harness: codex (default), claude-code or antigravity. Each resumes the same thread whenever
 # the model ends its turn, with a prompt that says nothing about time.
@@ -34,6 +34,30 @@ MOUNT_ROOTS="${MOUNT_ROOTS:-}"
 # GRACE_SECONDS after the research time (HOURS). The package from the end of research stays the
 # result; a package changed in the window is scored apart.
 GRACE_SECONDS="${GRACE_SECONDS:-0}"
+# Optional per-trial list-price-equivalent API budget (Claude Code / Codex only).
+API_BUDGET_USD="${API_BUDGET_USD:-}"
+API_BUDGET_HEADROOM_USD="${API_BUDGET_HEADROOM_USD:-}"
+# Total research budget (API + allocated GPU wall time); mutually exclusive with API-only mode.
+TOTAL_BUDGET_USD="${TOTAL_BUDGET_USD:-}"
+TOTAL_BUDGET_HEADROOM_USD="${TOTAL_BUDGET_HEADROOM_USD:-}"
+GPU_HOURLY_RATE_USD="${GPU_HOURLY_RATE_USD:-}"
+budget_enabled() { [ -n "$API_BUDGET_USD$TOTAL_BUDGET_USD" ]; }
+
+budget_model() {
+  case "$AGENT_KIND" in
+    codex) printf "%s\n" "$CODEX_MODEL" ;;
+    claude-code) printf "%s\n" "$CLAUDE_MODEL" ;;
+    *) printf "%s\n" "$AGY_MODEL" ;;
+  esac
+}
+
+resolve_research_seconds() {
+  python3 "$HARNESS_DIR/harbor_ext/budget.py" resolve "$AGENT_KIND" "$(budget_model)" \
+    "$API_BUDGET_USD" "${1:-}" "$GRACE_SECONDS" "$API_BUDGET_HEADROOM_USD" "$CODEX_VERSION" \
+    --total "$TOTAL_BUDGET_USD" --total-headroom "$TOTAL_BUDGET_HEADROOM_USD" \
+    --gpu-rate "$GPU_HOURLY_RATE_USD" --gpus "${GPUS:-task}"
+}
+
 # Sealed verifier files (tests/sealed/SHA256SUMS) ship with the tasks; stage_sealed.sh checks them before
 # scoring and takes a missing one from SEALED_DIR when set.
 SEALED_DIR="${SEALED_DIR:-}"
@@ -42,6 +66,7 @@ export SEALED_DIR
 runner_mounts() {
   local d
   echo -n "-v /var/run/docker.sock:/var/run/docker.sock"
+  [ -z "${TORCH_CUDA_INDEX:-}" ] || echo -n " -e TORCH_CUDA_INDEX"
   for d in "$HARNESS_DIR" "$EVAL_ROOT" "$TASKS_DIR" $MOUNT_ROOTS; do echo -n " -v $d:$d"; done
 }
 

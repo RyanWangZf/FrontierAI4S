@@ -17,7 +17,7 @@ import shlex
 
 from harbor.agents.installed.codex import Codex
 
-from harbor_ext import trial_options
+from harbor_ext import budget, trial_options
 
 CONTINUE_PROMPT = (
     "Continue the research. There is no end point: pick up from your research notes and the latest "
@@ -81,4 +81,16 @@ class ContinuingCodex(Codex):
         if "--enable unified_exec " in command:  # the `codex exec` call (the resume loop reuses it)
             command = command.replace("--enable unified_exec ", "--enable unified_exec " + "".join(
                 f"--disable {f} " for f in OFFLINE_DISABLED_FEATURES), 1)
+        if budget.enabled() and "codex exec " in command:
+            quoted = getattr(self, "_first_instruction", None)
+            if not quoted or quoted not in command or "codex exec resume" in command or "--enable unified_exec " not in command:
+                raise budget.AccountingError("unexpected Codex command in budget mode")
+            # Child threads and fast mode cannot be priced reliably by the v1 single-thread meter.
+            command = command.replace("--enable unified_exec ", "--enable unified_exec " +
+                                      "--disable multi_agent --disable multi_agent_v2 --disable multi_agent_mode --disable fast_mode ", 1)
+            resume = (command.replace("codex exec ", "codex exec resume --last ", 1)
+                      .replace(quoted, shlex.quote(CONTINUE_PROMPT), 1)
+                      .replace("| tee ", "| tee -a ", 1))
+            command = await budget.wrap(environment, "codex", command, resume, budget.tee_path(command))
+            return await super().exec_as_agent(environment, command, *args, **kwargs)
         return await super().exec_as_agent(environment, self._with_resume_loop(command), *args, **kwargs)
