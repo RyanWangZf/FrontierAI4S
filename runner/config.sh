@@ -5,7 +5,7 @@ REPO_ROOT="$(cd "$HARNESS_DIR/.." && pwd)"
 TASKS_DIR="${TASKS_DIR:-$REPO_ROOT/tasks}"
 RUNNER_IMAGE="${RUNNER_IMAGE:-harbor-runner:0.23.0-bx}"
 # sudo resets the environment; keep the credentials that are forwarded by name (-e NAME).
-DOCKER="${DOCKER:-sudo -n --preserve-env=GEMINI_API_KEY,GOOGLE_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,ANTHROPIC_API_KEY,HF_TOKEN docker}"
+DOCKER="${DOCKER:-sudo -n --preserve-env=GEMINI_API_KEY,GOOGLE_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,ANTHROPIC_API_KEY,HF_TOKEN,TORCH_CUDA_INDEX docker}"
 ENVS_DIR="${ENVS_DIR:-$EVAL_ROOT/envs}"                 # <task>.env written by prepare.sh
 # Agent harness: codex (default), claude-code or antigravity. Each resumes the same thread whenever
 # the model ends its turn, with a prompt that says nothing about time.
@@ -66,6 +66,7 @@ export SEALED_DIR
 runner_mounts() {
   local d
   echo -n "-v /var/run/docker.sock:/var/run/docker.sock"
+  [ -z "${TORCH_CUDA_INDEX:-}" ] || echo -n " -e TORCH_CUDA_INDEX"
   for d in "$HARNESS_DIR" "$EVAL_ROOT" "$TASKS_DIR" $MOUNT_ROOTS; do echo -n " -v $d:$d"; done
 }
 

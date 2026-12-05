@@ -33,7 +33,8 @@ RUN mkdir -p /logs/verifier /workspace/submission
 
 # ---------------------------------------------------------------- development
 FROM base AS development
-RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cu126 \
+ARG TORCH_CUDA_INDEX=cu126
+RUN pip install --no-cache-dir torch --index-url "https://download.pytorch.org/whl/${TORCH_CUDA_INDEX}" \
     && pip install --no-cache-dir "onnx>=1.16" "onnxruntime>=1.18" \
     && pip freeze > /opt/requirements-development.lock.txt
 WORKDIR /workspace

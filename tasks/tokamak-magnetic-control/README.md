@@ -37,6 +37,10 @@ AGENT_KIND=codex HOURS=48 GRACE_SECONDS=300 GPUS=1 AGENT_CPUS=64 AGENT_MEMORY_MB
   runner/run.sh tokamak-magnetic-control
 ```
 
+The development image defaults to the PyTorch `cu126` wheel index. On an
+RTX PRO 6000 Blackwell with a CUDA 13.0-capable driver, set
+`TORCH_CUDA_INDEX=cu130` when invoking the runner.
+
 ## Limitations
 
 The geometry approximates MAST-U, and the randomization draws on measurements from its predecessor, MAST. The simulator prescribes plasma profiles and omits current diffusion and transport.
