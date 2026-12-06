@@ -9,6 +9,8 @@ services:
       context: ..
       dockerfile: environment/Dockerfile
       target: development
+      args:
+        TORCH_CUDA_INDEX: ${TORCH_CUDA_INDEX:-cu126}
     shm_size: "8gb"
     volumes:
       - type: bind
