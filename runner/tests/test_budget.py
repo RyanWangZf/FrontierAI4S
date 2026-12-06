@@ -24,7 +24,9 @@ def vector(**kwargs):
 
 
 def cfg(directory, kind="codex", limit="1", seconds=""):
-    return dict(kind=kind, model="openai/gpt-6.1-sol" if kind == "codex" else "anthropic/claude-opus-5-5",
+    models = {"codex": "openai/gpt-6.1-sol", "claude-code": "anthropic/claude-opus-5-5",
+              "antigravity": "google/gemini-4-neon"}
+    return dict(kind=kind, model=models[kind],
                 budget=limit, headroom="", seconds=seconds, trial="offline",
                 auth_mode="mock", output=str(Path(directory) / "output.jsonl"))
 
@@ -100,6 +102,32 @@ class AccountingTests(unittest.TestCase):
         with self.assertRaises(budget.AccountingError):
             budget.token_vector({"input_tokens": 2})
 
+    def test_agy_resume_and_disjoint_cache_usage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = budget.Ledger(cfg(tmp, "antigravity"), tmp)
+            meter = budget.AgyMeter(ledger, Path(tmp)/"stream.jsonl")
+            for i in (1, 2):
+                meter.begin()
+                meter.observe(dict(event="init", conversation_id="s", init={"model":"gemini-4-neon"}))
+                # Real 1.5.24 output for Gemini prompt=120, cached=80, visible=7, thinking=13.
+                usage = dict(input_tokens=40, cache_read_tokens=80, output_tokens=20,
+                             thinking_tokens=13, total_tokens=60)
+                step = dict(event="step_update", step_update=dict(
+                    conversation_id="s", state="DONE", step_index=i, usage=usage))
+                meter.observe(step)
+                meter.observe(step)
+                meter.observe(dict(event="result", result=dict(conversation_id="s", status="SUCCESS",
+                    usage={key: count*i for key, count in usage.items()})))
+                meter.finish()
+            self.assertEqual(ledger.cost, Decimal(".000864"))
+            self.assertTrue(ledger.native_reconciled)
+
+    def test_agy_hydrogen_effort_slug_has_standard_rate(self):
+        model = "google/gemini-4-hydrogen-medium"
+        self.assertEqual(budget.resolve_budget("antigravity", model, "", "", total="10", gpus="1"),
+                         (Decimal("10"), Decimal(".5"), None, Decimal("2.50")))
+        self.assertEqual(budget.AGY_RATES[budget.agy_price_model(model)], ("1.50", ".075", "7.50"))
+
     def test_tail_partial_duplicate_and_truncation(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)/"log"
@@ -168,6 +196,43 @@ class AccountingTests(unittest.TestCase):
             with self.assertRaises(budget.AccountingError):
                 meter.finish()
 
+    def test_claude_reconciles_multiple_indexed_results_in_one_invocation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            c = cfg(tmp, "claude-code")
+            ledger = budget.Ledger(c, tmp)
+            meter = budget.ClaudeMeter(ledger, c["output"])
+            meter.begin()
+            model = "claude-opus-5-5"
+
+            def usage(output):
+                return {model: dict(inputTokens=0, outputTokens=output,
+                                    cacheReadInputTokens=0, cacheCreationInputTokens=0)}
+
+            output = Path(c["output"])
+            total = 0
+            for index, delta in enumerate((15000, 20000)):
+                total += delta
+                for event in (dict(type="message_start", message=dict(
+                                  id=f"msg_{index}", model=model, usage=dict(input_tokens=0, output_tokens=0))),
+                              dict(type="message_delta", usage=dict(output_tokens=delta)),
+                              dict(type="message_stop")):
+                    meter.stream_event(dict(event=event))
+                self.assertFalse(ledger.native_reconciled)
+                result = dict(type="result", session_id="s", subtype="success", result_index=index,
+                              modelUsage=usage(total), model_usage_since_last_result=usage(delta))
+                with output.open("a") as f:
+                    f.write((json.dumps(result)+"\n")*2)
+                meter.poll()
+                self.assertTrue(ledger.native_reconciled)
+                self.assertEqual(ledger.provisional, 0)
+            self.assertFalse(meter.finish())
+            self.assertEqual(ledger.cost, Decimal(".7"))
+
+            meter.stream_event(dict(event=dict(type="message_start", message=dict(
+                id="msg_pending", model=model, usage=dict(input_tokens=0, output_tokens=0)))))
+            with self.assertRaises(budget.AccountingError):
+                meter.finish(interrupted=True)
+
 
 class RunnerShellTests(unittest.TestCase):
     def test_trial_constraint_forwarding(self):
@@ -183,9 +248,10 @@ class RunnerShellTests(unittest.TestCase):
                        API_BUDGET_USD="", API_BUDGET_HEADROOM_USD="", HOURS="",
                        TOTAL_BUDGET_USD="", TOTAL_BUDGET_HEADROOM_USD="", GPU_HOURLY_RATE_USD="",
                        GRACE_SECONDS="0", GPUS="1")
-            def run(name, limit="", hours="", total=""):
+            def run(name, limit="", hours="", total="", **overrides):
                 result = subprocess.run(["bash", str(RUNNER/"run_trial.sh"), name, "mock", hours],
-                    env=dict(env, API_BUDGET_USD=limit, TOTAL_BUDGET_USD=total), text=True, capture_output=True, check=True)
+                    env=dict(env, API_BUDGET_USD=limit, TOTAL_BUDGET_USD=total, **overrides),
+                    text=True, capture_output=True, check=True)
                 return json.loads(result.stdout)
             args = run("time")
             self.assertEqual(args[args.index("--agent-timeout")+1], "86400")
@@ -194,6 +260,25 @@ class RunnerShellTests(unittest.TestCase):
             self.assertNotIn("--agent-timeout", args)
             self.assertIn("HARBOR_BUDGET_SECONDS=", args)
             self.assertIn("HARBOR_API_BUDGET_USD=200", args)
+            self.assertIn("harbor_ext.budget_trial", args)
+            oauth_file = p/"oauth-fixture"
+            oauth_file.touch()
+            args = run("agy-oauth", total="10", AGENT_KIND="antigravity",
+                       AGY_MODEL="google/gemini-4-hydrogen-medium", AGY_OAUTH_FILE=str(oauth_file),
+                       GEMINI_API_KEY="", GOOGLE_API_KEY="")
+            self.assertIn("HARBOR_BUDGET_AUTH_MODE=google-oauth", args)
+            self.assertIn(f"{oauth_file}:/run/frontier-agy-oauth:ro", args)
+            self.assertIn("daily-cloudcode-pa.googleapis.com", args)
+            self.assertNotIn("generativelanguage.googleapis.com", args)
+            self.assertNotIn("GEMINI_API_KEY", args)
+            self.assertNotIn("GOOGLE_API_KEY", args)
+            args = run("agy", total="10", AGENT_KIND="antigravity",
+                       AGY_MODEL="google/gemini-4-neon", GEMINI_API_KEY="fixture")
+            self.assertIn("HARBOR_TOTAL_BUDGET_USD=10", args)
+            self.assertIn("HARBOR_BUDGET_MODEL=google/gemini-4-neon", args)
+            self.assertIn("HARBOR_BUDGET_AUTH_MODE=gemini-api-key", args)
+            self.assertIn("GEMINI_API_KEY", args)
+            self.assertNotIn("fixture", args)
             self.assertIn("harbor_ext.budget_trial", args)
             args = run("joint", "200", "48")
             self.assertNotIn("--agent-timeout", args)
@@ -214,17 +299,32 @@ import json, os, pathlib, sys, time
 from decimal import Decimal
 kind = pathlib.Path(sys.argv[0]).name
 if "--version" in sys.argv:
-    print("codex-cli 0.163.0" if kind == "codex" else "2.1.400 (Claude Code)")
+    print({"codex":"codex-cli 0.163.0", "claude":"2.1.400 (Claude Code)", "agy":"1.5.24"}[kind])
     sys.exit(0)
 if "--help" in sys.argv:
-    print("--json --max-budget-usd --output-format --continue --include-partial-messages --disallowedTools")
+    print("--json --max-budget-usd --output-format --continue --include-partial-messages --disallowedTools "
+          "stream-json --disable-slash-commands --print-timeout")
     sys.exit(0)
 root = pathlib.Path(os.environ["FAKE_ROOT"])
 calls = root/"calls.jsonl"
 n = len(calls.read_text().splitlines())+1 if calls.exists() else 1
 with calls.open("a") as f:
     f.write(json.dumps(sys.argv[1:])+"\n")
-if kind == "claude":
+if kind == "agy":
+    def event(kind, **payload):
+        print(json.dumps(dict(event=kind, **payload)), flush=True)
+    event("init", conversation_id="mock", init=dict(model="gemini-4-neon"))
+    if os.environ.get("FAKE_MISSING"):
+        sys.exit(0)
+    o = int(os.environ.get("FAKE_OUTPUT", "64000"))
+    usage = dict(input_tokens=0, cache_read_tokens=0, output_tokens=o, thinking_tokens=10, total_tokens=o)
+    event("step_update", step_update=dict(conversation_id="mock", step_index=1, state="DONE", usage=usage))
+    if os.environ.get("FAKE_SUBAGENT"):
+        event("step_update", step_update=dict(conversation_id="mock", step_index=2, step_type="subagent"))
+        sys.exit(0)
+    (root/"submission").write_text("published")
+    time.sleep(60)
+elif kind == "claude":
     if os.environ.get("FAKE_STREAM"):
         def event(typ, **kw):
             print(json.dumps(dict(type="stream_event", event=dict(type=typ, **kw))),flush=True)
@@ -233,6 +333,10 @@ if kind == "claude":
         event("message_delta",usage=dict(output_tokens=20000))
         event("message_stop")
         (root/"submission").write_text("published")
+        if os.environ.get("FAKE_OPEN_REQUEST"):
+            event("message_start", message=dict(id="msg_open", model="claude-opus-5-5",
+                  usage=dict(input_tokens=20000, output_tokens=0, cache_read_input_tokens=0,
+                             cache_creation_input_tokens=0)))
         time.sleep(60)
         sys.exit(0)
     if os.environ.get("FAKE_MISSING"):
@@ -280,7 +384,7 @@ class SupervisorTests(unittest.TestCase):
             c = cfg(tmp, kind, seconds=seconds)
             if gpu_rate is not None:
                 c.update(budget_kind="total", gpus="1", gpu_rate=gpu_rate, headroom=".15")
-            binary = "codex" if kind == "codex" else "claude"
+            binary = {"codex": "codex", "claude-code": "claude", "antigravity": "agy"}[kind]
             path = root/binary
             path.write_text("#!"+sys.executable+"\n"+FAKE)
             path.chmod(0o755)
@@ -288,11 +392,17 @@ class SupervisorTests(unittest.TestCase):
             if kind == "codex":
                 c["first"] = f"codex exec | tee {output}"
                 c["resume"] = f"codex exec resume --last | tee -a {output}"
-            else:
+            elif kind == "claude-code":
                 c["first"] = f"claude --verbose --print | tee {output}"
                 c["resume"] = f"claude --verbose --continue --print | tee -a {output}"
+            else:
+                local_bin = root/"home/.local/bin"
+                local_bin.mkdir(parents=True)
+                (local_bin/"agy").symlink_to(path)
+                c["first"] = f'"$HOME/.local/bin/agy" --output-format stream-json | tee {output}'
+                c["resume"] = f'"$HOME/.local/bin/agy" --continue --output-format stream-json | tee -a {output}'
             env = dict(os.environ, PATH=str(root)+os.pathsep+os.environ["PATH"],
-                       FAKE_ROOT=str(root), CODEX_HOME=str(root/"home"))
+                       FAKE_ROOT=str(root), HOME=str(root/"home"), CODEX_HOME=str(root/"home"))
             env.update(extra or {})
             result = subprocess.run([sys.executable, str(RUNNER/"harbor_ext"/"budget.py"),
                                      "supervise", json.dumps(c)], env=env, text=True,
@@ -363,7 +473,25 @@ class SupervisorTests(unittest.TestCase):
         self.assertIn("--include-partial-messages", calls[0])
         self.assertFalse(report["native_api_cost_reconciled"])
         self.assertTrue(report["inflight_usage_uncertain"])
+        self.assertFalse(report["inflight_usage_unreconciled"])
+        self.assertTrue(report["budget_valid"])
         self.assertTrue(published)
+
+    def test_total_budget_keeps_stop_reason_when_claude_request_is_unreconciled(self):
+        result, report, calls, ledger, _ = self.run_case(
+            "claude-code", gpu_rate="36", extra={"FAKE_STREAM": "1", "FAKE_OPEN_REQUEST": "1"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(report["stop_reason"], "total_budget")
+        self.assertEqual(report["api_cost_usd"], .88)
+        self.assertTrue(report["inflight_usage_uncertain"])
+        self.assertTrue(report["inflight_usage_unreconciled"])
+        self.assertFalse(report["accounting_complete"])
+        self.assertFalse(report["budget_valid"])
+        self.assertFalse(report["native_usage_reconciled"])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(ledger[-1]["event"], "research_end")
+        self.assertEqual(ledger[-1]["stop_reason"], "total_budget")
+        self.assertTrue(ledger[-1]["inflight_usage_unreconciled"])
 
     def test_joint_time_limit(self):
         result, report, calls, _, published = self.run_case("codex", seconds="2",
@@ -373,6 +501,31 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(report["api_cost_usd"], .1)
         self.assertEqual(len(calls), 1)
         self.assertTrue(published)
+
+    def test_agy_budget_stops_active_neon_invocation(self):
+        for rate, output, reason in ((None, "64000", "api_budget"), ("72", "53000", "total_budget")):
+            with self.subTest(reason=reason):
+                run, report, calls, ledger, published = self.run_case(
+                    "antigravity", gpu_rate=rate, extra={"FAKE_OUTPUT":output})
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual(report["stop_reason"], reason)
+                self.assertEqual(report["model"], "google/gemini-4-neon")
+                self.assertTrue(report["budget_valid"])
+                self.assertTrue(report["inflight_usage_uncertain"])
+                self.assertFalse(report["native_usage_reconciled"])
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(sum(e["provider"] == "google" for e in ledger), 1)
+                self.assertTrue(published)
+
+    def test_agy_invalidates_unmetered_usage(self):
+        for fault in ("FAKE_MISSING", "FAKE_SUBAGENT"):
+            with self.subTest(fault=fault):
+                run, report, calls, _, _ = self.run_case(
+                    "antigravity", extra={fault:"1", "FAKE_OUTPUT":"1000"})
+                self.assertNotEqual(run.returncode, 0)
+                self.assertEqual(report["stop_reason"], "accounting_error")
+                self.assertFalse(report["budget_valid"])
+                self.assertEqual(len(calls), 1)
 
 
 if __name__ == "__main__":

@@ -13,17 +13,19 @@ instead uses a host agy binary mounted read-only at /usr/local/bin/agy (the runn
 
     -a harbor_ext.antigravity_continue:ContinuingAntigravity -m google/<gemini model>
 
-Auth comes from the runner's environment: GEMINI_API_KEY (or GOOGLE_API_KEY).
+Auth comes from a Gemini API key or a dedicated agy OAuth cache.
 
 Optional, off by default (see trial_options.py): a separate submission-only window after the
 research time.
 """
+import os
+from pathlib import Path
 import re
 import shlex
 
 from harbor.agents.installed.antigravity_cli import AntigravityCli
 
-from harbor_ext import trial_options
+from harbor_ext import budget, trial_options
 
 CONTINUE_PROMPT = (
     "Continue the research. There is no end point: pick up from your research notes and the latest "
@@ -34,6 +36,7 @@ MIN_TURN_SECONDS = 120
 MAX_QUICK_EXITS = 3
 QUICK_EXIT_WAIT_SECONDS = 90
 _RUN = re.compile(r"(\$HOME/\.local/bin/agy --dangerously-skip-permissions .*?)--prompt=.*? 2>/logs/agent/", re.S)
+_OAUTH_CACHE = '"$HOME/.gemini/antigravity-cli/antigravity-oauth-token"'
 
 
 class ContinuingAntigravity(AntigravityCli):
@@ -41,12 +44,50 @@ class ContinuingAntigravity(AntigravityCli):
     def name() -> str:
         return "antigravity-cli"
 
+    def _find_api_key(self):
+        return None if os.environ.get("AGY_OAUTH_FILE") else super()._find_api_key()
+
+    def _use_adc_auth(self):
+        return False if os.environ.get("AGY_OAUTH_FILE") else super()._use_adc_auth()
+
+    def _resolve_api_key(self):
+        # Harbor 0.23 constructs the API-key environment even with a cached CLI login.
+        return "" if os.environ.get("AGY_OAUTH_FILE") else super()._resolve_api_key()
+
     async def install(self, environment) -> None:
         await self.exec_as_agent(
             environment,
             command='mkdir -p "$HOME/.local/bin" && ln -sf /usr/local/bin/agy "$HOME/.local/bin/agy" '
                     '&& "$HOME/.local/bin/agy" --version',
         )
+        oauth_file = os.environ.get("AGY_OAUTH_FILE")
+        if oauth_file:
+            await self._install_oauth(environment, Path(oauth_file))
+
+    async def _install_oauth(self, environment, oauth_file):
+        created = await self.exec_as_agent(environment, command="mktemp /tmp/frontier-agy-oauth.XXXXXXXX")
+        remote = (created.stdout or "").strip()
+        if not re.fullmatch(r"/tmp/frontier-agy-oauth\.[a-zA-Z0-9]+", remote):
+            raise budget.AccountingError("could not prepare Antigravity OAuth cache")
+        try:
+            await environment.upload_file(oauth_file, remote)
+            owner = environment.default_user
+            chown = f"chown -- {shlex.quote(str(owner))} {remote} && " if owner is not None else ""
+            await self.exec_as_root(environment, command=f"{chown}chmod 600 {remote}")
+            await self.exec_as_agent(
+                environment,
+                command=(f'test ! -e {_OAUTH_CACHE} && mkdir -p -m 700 "$HOME/.gemini/antigravity-cli" '
+                         f"&& install -m600 -- {remote} {_OAUTH_CACHE}"),
+            )
+        finally:
+            await self.exec_as_root(environment, command=f"rm -f -- {remote}")
+
+    async def run(self, instruction, environment, context):
+        try:
+            return await super().run(instruction, environment, context)
+        finally:
+            if os.environ.get("AGY_OAUTH_FILE"):
+                await self.exec_as_agent(environment, command=f"rm -f -- {_OAUTH_CACHE}")
 
     def _with_resume_loop(self, command: str) -> str:
         match = _RUN.search(command)
@@ -86,4 +127,25 @@ class ContinuingAntigravity(AntigravityCli):
         )
 
     async def exec_as_agent(self, environment, command, *args, **kwargs):
+        if os.environ.get("AGY_OAUTH_FILE") and kwargs.get("env"):
+            kwargs["env"] = {key: value for key, value in kwargs["env"].items()
+                             if key not in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_BASE_URL")}
+        output = f"/logs/agent/{self._STREAM_LOG_FILENAME}"
+        if budget.enabled() and (f"tee {output}" in command
+                                 or command.startswith("$HOME/.local/bin/agy --dangerously-skip-permissions ")):
+            match = _RUN.search(command)
+            if not match or match.start() != 0 or not command.rstrip().endswith("exit $rc"):
+                raise budget.AccountingError("unexpected Harbor Antigravity command in budget mode")
+            flags = match.group(1)
+            timeout = f"--print-timeout {self._PRINT_TIMEOUT} "
+            if "--output-format stream-json " not in flags or timeout not in flags:
+                raise budget.AccountingError("Antigravity budget requires supervised stream-json output")
+            supervised = flags.replace(timeout, "--print-timeout 0s --disable-slash-commands ", 1)
+            resume = (
+                f"{supervised}--continue --prompt={shlex.quote(CONTINUE_PROMPT)} "
+                f"2>>/logs/agent/{self._STDERR_LOG_FILENAME} </dev/null | stdbuf -oL tee -a {output}"
+            )
+            first = supervised + command[len(flags):]
+            command = await budget.wrap(environment, "antigravity", first, resume, output)
+            return await super().exec_as_agent(environment, command, *args, **kwargs)
         return await super().exec_as_agent(environment, self._with_resume_loop(command), *args, **kwargs)

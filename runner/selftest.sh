@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install check: run the self-test task end to end (agent session with the resume loop, then the
 # separate verifier on the published package). Expect reward 1 and a few resumed turns.
-#   AGENT_KIND=codex|claude-code selftest.sh
+#   AGENT_KIND=codex|claude-code|antigravity selftest.sh
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; source "$here/config.sh"
 mkdir -p "$ENVS_DIR"; printf 'X=1\n' > "$ENVS_DIR/resume-smoke.env"

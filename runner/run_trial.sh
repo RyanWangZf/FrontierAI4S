@@ -2,7 +2,7 @@
 # One agent session.
 #   run_trial.sh NAME TASK [HOURS]
 # API_BUDGET_USD: optional per-trial API budget; HOURS omitted means no research deadline in budget mode.
-# Environment: AGENT_KIND=codex|claude-code; GPUS=task (task.toml, default) or N; GPU_IDS=0,1,...
+# Environment: AGENT_KIND=codex|claude-code|antigravity; GPUS=task or N; GPU_IDS=0,1,...
 # (pool, default all); AGENT_CPUS / AGENT_MEMORY_MB override the task's resources; DATA_ENV_FILE
 # (default $ENVS_DIR/TASK.env). The separate verifier is deferred: score with run_verify.sh.
 # Optional: GRACE_SECONDS, a separate submission-only window after HOURS (see
@@ -30,6 +30,9 @@ if budget_enabled; then
   launcher=(python3 -m harbor_ext.budget_trial)
   if [ "$AGENT_KIND" = codex ]; then
     auth_mode=codex-auth-json
+  elif [ "$AGENT_KIND" = antigravity ]; then
+    auth_mode=gemini-api-key
+    if [ -n "$AGY_OAUTH_FILE" ]; then auth_mode=google-oauth; fi
   elif [ -n "${ANTHROPIC_API_KEY:-}" ] && [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
     echo "Budget mode requires exactly one Claude credential type" >&2; exit 1
   elif [ -n "${ANTHROPIC_API_KEY:-}" ]; then

@@ -33,6 +33,7 @@ task's own verifier.
    - **Antigravity CLI with Gemini** (`AGENT_KIND=antigravity`):
      - Install `agy` once on the host (`curl -fsSL https://antigravity.google/cli/install.sh | bash`), set `AGY_BIN` to it and add its directory to `MOUNT_ROOTS`. It is mounted read-only into the task container, which has no network to download it.
      - Export `GEMINI_API_KEY` (or `GOOGLE_API_KEY`); it is passed by name and never written to disk. The model defaults to `AGY_MODEL=google/gemini-4-argon`.
+     - For a subscription, sign in with `agy` using Google OAuth. Set `AGY_OAUTH_FILE` to the absolute path of the CLI's existing `antigravity-oauth-token` cache, and leave both API key variables unset. The runner copies only that cache into the task container. Use `agy models` to select a slug available to your account.
      - Per-minute quota errors (429) on a shared Gemini project end a turn early; the resume loop waits before continuing.
 5. **Data.** `runner/prepare.sh TASK /data/TASK` for each task you will run. Private Hugging Face repositories need `HF_TOKEN`.
    - Add every data root outside `EVAL_ROOT` to `MOUNT_ROOTS`.
@@ -55,6 +56,7 @@ cap the sum of agent API-equivalent cost and allocated H100 rental time:
 ```bash
 AGENT_KIND=claude-code TOTAL_BUDGET_USD=200 GPUS=1 runner/run.sh TASK
 AGENT_KIND=codex TOTAL_BUDGET_USD=200 GPUS=1 runner/run.sh TASK
+AGENT_KIND=antigravity AGY_MODEL=google/gemini-4-neon TOTAL_BUDGET_USD=200 GPUS=1 runner/run.sh TASK
 ```
 
 `GPU_HOURLY_RATE_USD` defaults to 2.50 in total mode. This is a fixed benchmark
@@ -68,8 +70,8 @@ Set `HOURS=48` as well only if a wall-clock limit is desired; the first constrai
 reached stops research. When neither a budget nor time limit is set, the legacy
 24 h default applies. `TOTAL_BUDGET_HEADROOM_USD` or `API_BUDGET_HEADROOM_USD`
 optionally overrides the corresponding default 5% reserve.
-Budget mode requires `GRACE_SECONDS=0`, a new trial name, a compatible Codex or
-Claude Code CLI, and a supported model (see `harbor_ext/budget.py`). CLI versions
+Budget mode requires `GRACE_SECONDS=0`, a new trial name, a compatible Codex,
+Claude Code, or Antigravity CLI, and a supported model (see `harbor_ext/budget.py`). CLI versions
 are recorded but not enforced; required flags and usage schema are checked.
 Run live acceptance with the installed version before official evaluations.
 
@@ -99,6 +101,7 @@ Live smoke (small paid API budget; no GPU):
 ```bash
 AGENT_KIND=codex API_BUDGET_USD=0.25 runner/selftest.sh
 AGENT_KIND=claude-code API_BUDGET_USD=0.25 runner/selftest.sh
+AGENT_KIND=antigravity AGY_MODEL=google/gemini-4-neon API_BUDGET_USD=0.25 runner/selftest.sh
 ```
 
 Choose a smoke budget that lets the selected model publish at least once; an

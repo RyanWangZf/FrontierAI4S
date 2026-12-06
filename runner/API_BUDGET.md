@@ -7,7 +7,7 @@ are recorded, not locked; require compatible flags and telemetry.
 ## Goal
 
 Add a per-trial USD-denominated agent budget to the existing FrontierAI4S runner,
-initially for Claude Code and Codex. The recommended $200 experiment compares
+for Claude Code, Codex, and Antigravity. The recommended $200 experiment compares
 agents at the same **total research cost**, including API inference and one H100
 rental, so an agent cannot treat local brute-force experiments as free compute.
 Do not change tasks, instructions, GPU allocation, submission contracts,
@@ -86,7 +86,7 @@ then validate and propagate the budget and pinned price configuration in `runner
 rather than relying on exit status from process substitutions. Keep provider-neutral
 ledger and stopping policy in a new `runner/harbor_ext/budget.py` (or a small module
 with that responsibility). Keep provider-specific accounting/command changes in
-`claude_continue.py` and `codex_continue.py`.
+`claude_continue.py`, `codex_continue.py`, and `antigravity_continue.py`.
 
 The controller is uploaded by the runner as a standalone Python supervisor in
 /tmp, outside the agent's research workspace. It writes one ledger per trial in
@@ -119,7 +119,9 @@ conservatively use the 1h reference rate and document the convention.
 
 At each result, reconcile the per-model `modelUsage` token counts against the
 complete streamed requests. Match either cumulative session totals or invocation
-totals (older CLI behavior); do not double-count earlier sessions. Confirm
+totals (older CLI behavior). One invocation can emit successive indexed results
+when background work completes. Confirm each new segment once and compare
+`model_usage_since_last_result` with that segment when the CLI provides it. Confirm
 fixtures from the installed CLI, including compaction. Unknown models, missing
 streamed usage, or unexplained token discrepancies invalidate the run.
 The `total_cost_usd` and `costUSD` estimates are diagnostics only; never
@@ -128,8 +130,8 @@ budget: do not pass `--max-budget-usd`, which would impose another pricing
 policy. Disable Claude child model agents and fast mode in budgeted modes
 because raw streams do not include child output usage.
 
-If an interrupted invocation has no native result, a complete observed raw
-stream may be used as an unreconciled estimate, explicitly flagged. An
+If interruption leaves complete streamed requests after the last native result
+or before the first, their reference cost is retained as an unreconciled estimate. An
 unfinished or missing stream invalidates accounting. Hidden compaction or
 in-flight billing may still be unobserved; this is best-effort, not an exact
 billing cap. The live acceptance must confirm the CLI exposes all required
@@ -166,6 +168,20 @@ On crossing the stop threshold, interrupt the running Codex invocation and block
 all further resumes, even if it was inside a long tool-use turn. Collect final
 usage where possible. Preserve the standard offline feature flags.
 
+### Antigravity CLI
+
+Use `AGENT_KIND=antigravity` with a Gemini API key or a Google OAuth cache
+(`AGY_OAUTH_FILE`). The pinned [Gemini Standard rates](https://ai.google.dev/gemini-api/docs/pricing)
+cover Neon, Argon, and Hydrogen at all supported CLI effort levels. The ledger
+uses the same reference rates for subscription runs. The supervisor meters each completed
+[`stream-json` step](https://antigravity.google/docs/cli/headless/),
+with cache reads billed separately from input and thinking included in output.
+It reconciles the final usage envelope against the live steps, including across
+resumes. Missing or conflicting telemetry, changed conversation or model, and
+observed subagent or external-tool calls invalidate the ledger. A cutoff may
+interrupt an invocation before its result arrives. The ledger then marks native
+reconciliation incomplete and in-flight usage uncertain.
+
 ### Enforcement boundary
 
 V1 is a telemetry-based, best-effort benchmark budget, not a provider billing
@@ -190,7 +206,11 @@ equivalent) with the final artifacts, including:
 - timestamps, per-call or per-thread accounting identity, stop reason
   (`api_budget`, `total_budget`, `time_limit`, `agent_exit`, `accounting_error`,
   `infrastructure_error`), accounting completeness and estimated budget validity; an explicit
-  inflight_usage_uncertain flag when a running invocation was interrupted.
+  `inflight_usage_uncertain` flag when a running invocation was interrupted.
+  Budget stops preserve the budget stop reason if final accounting fails.
+  An interrupted Claude request still missing final usage sets
+  `inflight_usage_unreconciled` and leaves `accounting_complete` and
+  `budget_valid` false.
   Completeness means emitted events were parsed and reconciled (if a final
   summary is available), not proof that an in-flight request incurred no
   further charge.
@@ -254,8 +274,8 @@ token spend, not separate serving GPU rent. Record serving GPU type/count,
 runtime, latency, quantization, batching and throughput for reproducibility, not
 as additional budget charges. Faster inference can still reduce the research
 H100 occupancy cost; a token reference isolates price, not all latency effects.
-These are future backend additions, not supported by this PR's current hosted
-Claude/Codex adapters.
+These are future backend additions. The implemented adapters use the hosted
+Claude, Codex, and Gemini pricing tables.
 
 ## Acceptance
 

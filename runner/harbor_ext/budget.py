@@ -21,7 +21,9 @@ import time
 
 PRICE_VERSION = "openai-standard-2026-12-03-30m"
 CLAUDE_PRICE_VERSION = "anthropic-standard-2026-12-03"
+AGY_PRICE_VERSION = "google-gemini-standard-2026-12-04"
 PRICE_SOURCE = "https://developers.openai.com/api/docs/pricing"
+AGY_PRICE_SOURCE = "https://ai.google.dev/gemini-api/docs/pricing"
 # USD per million tokens: uncached input, cached input, 30m cache write, output.
 # Standard short context; >272k input doubles input/cache and multiplies output by 1.5.
 RATES = {
@@ -39,6 +41,14 @@ CLAUDE_STREAM_RATES = {
     "claude-opus-5-5": ("4", "5", "8", ".20", "20"),
     "claude-sonnet-5-5": ("2", "2.5", "4", ".10", "10"),
 }
+# Standard USD/MTok: uncached input, implicit cache reads, output including thinking.
+AGY_RATES = {
+    "gemini-4-argon": ("4", ".20", "20"),
+    "gemini-4-neon": ("3", ".15", "15"),
+    "gemini-4-hydrogen": ("1.50", ".075", "7.50"),
+}
+AGY_USAGE_FIELDS = ("input_tokens", "cache_read_tokens", "output_tokens", "thinking_tokens")
+AGY_REQUIRED_FLAGS = ("--output-format", "--continue", "--disable-slash-commands", "--print-timeout")
 DEFAULT_GPU_HOURLY_RATE = "2.50"
 
 TOKEN_FIELDS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens",
@@ -65,6 +75,11 @@ def model_id(model):
     return model.split("/")[-1]
 
 
+def agy_price_model(model):
+    name = model_id(model)
+    return re.sub(r"-(?:low|medium|high|xhigh|max)$", "", name)
+
+
 def constraints(kind, model, budget, hours, grace="0", headroom="", codex_version=""):
     """Resolve legacy time default; codex_version is informational, not a gate."""
     if budget:
@@ -80,8 +95,11 @@ def constraints(kind, model, budget, hours, grace="0", headroom="", codex_versio
         elif kind == "claude-code":
             if model_id(model) not in CLAUDE_MODELS:
                 raise AccountingError("Budget mode requires a supported Claude Code model")
+        elif kind == "antigravity":
+            if agy_price_model(model) not in AGY_RATES:
+                raise AccountingError("Budget mode requires a priced Antigravity model")
         else:
-            raise AccountingError("API budget is supported only for codex and claude-code")
+            raise AccountingError("Budget mode supports codex, claude-code, and antigravity")
     else:
         if headroom:
             raise AccountingError("API_BUDGET_HEADROOM_USD requires API_BUDGET_USD")
@@ -256,6 +274,7 @@ class Ledger:
         self.reason = "running"
         self.complete = False
         self.interrupted = False
+        self.inflight_usage_unreconciled = False
         self.detail = None
         self.events.touch(exist_ok=False)
         self.write()
@@ -301,6 +320,14 @@ class Ledger:
         gpu = self.gpu_cost(elapsed)
         api = self.cost + self.provisional
         total = api + gpu
+        price_version, price_source, rates, cache_policy = {
+            "codex": (PRICE_VERSION, PRICE_SOURCE, RATES, "30m"),
+            "claude-code": (
+                CLAUDE_PRICE_VERSION, "https://platform.claude.com/docs/en/about-claude/pricing?v=20261011",
+                CLAUDE_STREAM_RATES, "reported TTL or conservative 1h",
+            ),
+            "antigravity": (AGY_PRICE_VERSION, AGY_PRICE_SOURCE, AGY_RATES, "implicit cache reads only"),
+        }[kind]
         data = {
             "schema_version": 1,
             "trial": self.cfg["trial"],
@@ -308,12 +335,12 @@ class Ledger:
             "model": self.cfg["model"],
             "cli_version": self.version,
             "auth_mode": self.cfg["auth_mode"],
-            "price_version": PRICE_VERSION if kind == "codex" else CLAUDE_PRICE_VERSION,
-            "price_source": PRICE_SOURCE if kind == "codex" else "https://platform.claude.com/docs/en/about-claude/pricing?v=20261011",
-            "price_rates_usd_per_million": RATES if kind == "codex" else CLAUDE_STREAM_RATES,
+            "price_version": price_version,
+            "price_source": price_source,
+            "price_rates_usd_per_million": rates,
             "native_reported_api_cost_usd": float(self.native_cost) if self.native_cost is not None else None,
             "native_usage_reconciled": self.native_reconciled,
-            "cache_write_reference_policy": "30m" if kind == "codex" else "reported TTL or conservative 1h",
+            "cache_write_reference_policy": cache_policy,
             "budget_kind": self.budget_kind,
             "api_budget_usd": float(self.limit) if self.budget_kind == "api" else None,
             "total_budget_usd": float(self.limit) if self.budget_kind == "total" else None,
@@ -337,7 +364,8 @@ class Ledger:
             "invocations": self.turn,
             "stop_reason": self.reason,
             "accounting_complete": self.complete,
-            "inflight_usage_uncertain": self.interrupted,
+            "inflight_usage_uncertain": self.interrupted or self.inflight_usage_unreconciled,
+            "inflight_usage_unreconciled": self.inflight_usage_unreconciled,
             "native_api_cost_reconciled": self.native_reconciled,  # legacy name: token reconciliation only
             "budget_valid": self.complete and total <= self.limit and self.reason in ("api_budget", "total_budget", "time_limit", "agent_exit"),
             "cost_basis": "estimated list-price-equivalent plus allocated GPU time (total mode); not provider-billed cost",
@@ -396,13 +424,17 @@ class ClaudeMeter:
         self.message_ids = set()
         self.stream_count = 0
         self.stream_completed = 0
+        self.reconciled_streams = 0
+        self.window_usage = {}
 
     def begin(self):
         self.result = None
         self.stream = None
         self.stream_count = 0
         self.stream_completed = 0
+        self.reconciled_streams = 0
         self.invocation_usage = {}
+        self.window_usage = {}
         self.ledger.native_reconciled = False
 
     @staticmethod
@@ -429,6 +461,7 @@ class ClaudeMeter:
             self.stream = {"id": mid, "model": model, "usage": usage, "cost": ZERO, "delta": False}
             self.message_ids.add(mid)
             self.stream_count += 1
+            self.ledger.native_reconciled = False
         elif typ == "message_delta":
             if self.stream is None:
                 raise AccountingError("Claude usage delta without message_start")
@@ -445,7 +478,7 @@ class ClaudeMeter:
             s = self.stream
             model = model_id(s["model"])
             vector = self.usage_vector(s["usage"])
-            for table in (self.completed_usage, self.invocation_usage):
+            for table in (self.completed_usage, self.invocation_usage, self.window_usage):
                 table[model] = tuple(a+b for a,b in zip(table.get(model, (0,0,0,0)), vector))
             self.stream_completed += 1
             self.stream = None
@@ -461,6 +494,20 @@ class ClaudeMeter:
         self.ledger.log_event(provider="anthropic", event="stream_usage", message_id=s["id"],
                               model=s["model"], usage=s["usage"], provisional_increment_usd=str(increment))
 
+    def native_usage(self, usage):
+        if not isinstance(usage, dict) or not usage:
+            raise AccountingError("Claude result lacks per-model usage")
+        native = {}
+        for name, value in usage.items():
+            model = model_id(value.get("canonicalModel") or name)
+            if model not in CLAUDE_STREAM_RATES:
+                raise AccountingError("unpriced Claude result model: " + model)
+            vector = self.usage_vector(value, native=True)
+            if value.get("webSearchRequests", 0):
+                raise AccountingError("unpriced Claude server tool usage")
+            native[model] = tuple(a+b for a,b in zip(native.get(model, (0,0,0,0)), vector))
+        return native
+
     def poll(self, final=False):
         for obj in self.tail.read(final=final, strict=False):
             if self.live and obj.get("type") == "stream_event":
@@ -470,27 +517,26 @@ class ClaudeMeter:
                 raise AccountingError("Claude child usage cannot be metered in total-budget mode")
             if obj.get("type") != "result":
                 continue
+            if obj == self.result:
+                continue
+            index = obj.get("result_index")
+            if "result_index" in obj and (type(index) is not int or index < 0):
+                raise AccountingError("invalid Claude result index")
             if self.result is not None:
-                if obj == self.result:
-                    continue
-                raise AccountingError("multiple Claude result events in one invocation")
+                previous = self.result.get("result_index")
+                if previous is None or index is None or index != previous + 1:
+                    raise AccountingError("Claude result indices are missing or out of order")
             session = obj.get("session_id")
             if not session or self.session not in (None, session):
                 raise AccountingError("Claude session changed across continuation")
             usage = obj.get("modelUsage")
-            if not isinstance(usage, dict) or not usage:
-                raise AccountingError("Claude result lacks per-model usage")
-            if self.stream is not None or not self.stream_count or self.stream_completed != self.stream_count:
+            if (self.stream is not None or self.stream_completed != self.stream_count
+                    or self.stream_completed <= self.reconciled_streams):
                 raise AccountingError("Claude result lacks complete raw streaming usage")
-            native = {}
-            for name, value in usage.items():
-                model = model_id(value.get("canonicalModel") or name)
-                if model not in CLAUDE_STREAM_RATES:
-                    raise AccountingError("unpriced Claude result model: " + model)
-                vector = self.usage_vector(value, native=True)
-                if value.get("webSearchRequests", 0):
-                    raise AccountingError("unpriced Claude server tool usage")
-                native[model] = tuple(a+b for a,b in zip(native.get(model, (0,0,0,0)), vector))
+            native = self.native_usage(usage)
+            since_last = obj.get("model_usage_since_last_result")
+            if since_last is not None and self.native_usage(since_last) != self.window_usage:
+                raise AccountingError("Claude usage since last result disagrees with streamed usage")
             # New releases restore cumulative usage on resume; some older
             # releases report invocation-only usage. Match actual streamed tokens
             # rather than gate the CLI version or blindly sum reported costs.
@@ -502,6 +548,8 @@ class ClaudeMeter:
                 raise AccountingError("Claude native token totals disagree with streamed usage")
             self.session = session
             self.result = obj
+            self.reconciled_streams = self.stream_completed
+            self.window_usage = {}
             self.ledger.native_cost = (decimal(obj["total_cost_usd"], "native Claude estimate", allow_zero=True)
                                        if obj.get("total_cost_usd") is not None else None)
             cost = self.ledger.provisional
@@ -509,16 +557,17 @@ class ClaudeMeter:
             self.ledger.native_reconciled = True
             self.ledger.record(cost, provider="anthropic", event="reference_cost_confirmed",
                                session=session, model_usage=usage, native_usage_scope=scope,
+                               result_index=index,
                                subtype=obj.get("subtype"),
                                native_reported_usd=str(self.ledger.native_cost) if self.ledger.native_cost is not None else None)
 
     def finish(self, interrupted=False):
         self.poll(final=True)
-        if self.result is None:
+        if self.result is None or self.stream_count != self.reconciled_streams:
             # Only accept a cutoff based on emitted usage if at least one raw
             # request completed, no request is open, and all starts had a delta.
             # It remains an estimate, flagged as unreconciled to a native result.
-            if (self.live and interrupted and self.stream_count > 0
+            if (self.live and interrupted and self.stream_completed > self.reconciled_streams
                     and self.stream is None and self.stream_completed == self.stream_count):
                 return False
             raise AccountingError("Claude invocation ended without reconcilable cost usage")
@@ -623,6 +672,115 @@ class CodexMeter:
             raise AccountingError("Codex final usage disagrees with live rollout")
 
 
+def agy_usage(usage):
+    if not isinstance(usage, dict):
+        raise AccountingError("missing Antigravity token usage")
+    counts = {key: usage.get(key) for key in AGY_USAGE_FIELDS}
+    if any(type(n) is not int or n < 0 for n in counts.values()):
+        raise AccountingError("invalid or missing Antigravity token category")
+    total = usage.get("total_tokens")
+    if (type(total) is not int or total != counts["input_tokens"] + counts["output_tokens"]
+            or counts["thinking_tokens"] > counts["output_tokens"]):
+        raise AccountingError("inconsistent Antigravity token categories")
+    for key, value in usage.items():
+        if key not in (*AGY_USAGE_FIELDS, "total_tokens") and key.endswith("_tokens") and value:
+            raise AccountingError("unknown nonzero Antigravity token category: " + key)
+    return counts
+
+
+class AgyMeter:
+    """Price completed model steps and reconcile against agy's result."""
+
+    def __init__(self, ledger, path):
+        self.ledger = ledger
+        self.tail = Tail(path)
+        self.model = model_id(ledger.cfg["model"])
+        self.thread = None
+        self.steps = {}
+        self.total = dict.fromkeys(AGY_USAGE_FIELDS, 0)
+        self.begin()
+
+    def begin(self):
+        self.initialized = False
+        self.result = None
+        self.invocation = dict.fromkeys(AGY_USAGE_FIELDS, 0)
+
+    def poll(self, final=False):
+        for event in self.tail.read(final=final):
+            self.observe(event)
+
+    def observe(self, event):
+        kind = event.get("event")
+        if kind == "heartbeat":
+            return
+        if kind == "result" and not self.initialized and (event.get("result") or {}).get("status") == "ERROR":
+            raise AccountingError("Antigravity failed before initializing its stream; see the agent log")
+        if kind == "init":
+            thread = event.get("conversation_id")
+            if self.initialized or not isinstance(thread, str) or not thread or self.thread not in (None, thread):
+                raise AccountingError("missing or changed Antigravity conversation identity")
+            self.check_model(event["init"]["model"])
+            self.thread = thread
+            self.initialized = True
+            return
+        if kind not in ("step_update", "result") or not self.initialized or self.result is not None:
+            raise AccountingError("unexpected Antigravity stream event")
+        payload = event[kind]
+        if payload.get("conversation_id") != self.thread:
+            raise AccountingError("Antigravity event belongs to another conversation")
+        if kind == "result":
+            self.result = payload
+        else:
+            self.observe_step(payload)
+
+    def check_model(self, model):
+        if not isinstance(model, str) or model_id(model) != self.model:
+            raise AccountingError("missing or changed Antigravity model")
+
+    def observe_step(self, step):
+        tool = step.get("tool_name") or ""
+        if (step.get("step_type") == "subagent" or step.get("subagent_info")
+                or tool in ("invoke_subagent", "search_web", "read_url_content", "call_mcp_tool", "schedule")
+                or tool.startswith("browser_")):
+            raise AccountingError("unmetered Antigravity subagent or external tool")
+        if step.get("model") is not None:
+            self.check_model(step["model"])
+        if step.get("usage") is None:
+            return
+        index = step.get("step_index")
+        if step.get("state") not in ("DONE", "ERROR") or type(index) is not int or index < 0:
+            raise AccountingError("Antigravity usage lacks a terminal step identity")
+        usage = agy_usage(step["usage"])
+        if index in self.steps:
+            if usage != self.steps[index]:
+                raise AccountingError("Antigravity usage changed for an already metered step")
+            return
+        self.steps[index] = usage
+        for key, count in usage.items():
+            self.invocation[key] += count
+            self.total[key] += count
+        # agy reports cache reads separately from input, and thinking within output.
+        i, c, o, _ = (usage[key] for key in AGY_USAGE_FIELDS)
+        a, b, d = map(Decimal, AGY_RATES[agy_price_model(self.model)])
+        self.ledger.record((i*a + c*b + o*d)/1000000, provider="google",
+                           model=self.model, thread=self.thread, step_index=index, usage=usage)
+
+    def finish(self, interrupted=False):
+        self.poll(final=True)
+        if not any(self.invocation.values()):
+            raise AccountingError("Antigravity invocation has no new live token usage")
+        if self.result is None and interrupted:
+            self.ledger.native_reconciled = False
+            return
+        if self.result is None:
+            raise AccountingError("Antigravity invocation ended without a result")
+        if not interrupted and (self.result.get("status") != "SUCCESS" or self.result.get("finished_reason")):
+            raise AccountingError("Antigravity invocation reported an unsuccessful result")
+        summary = agy_usage(self.result.get("usage"))
+        if summary not in (self.invocation, self.total):
+            raise AccountingError("Antigravity final usage disagrees with live steps")
+
+
 def enable_subreaper():
     # Reparent orphaned/double-forked research children to this supervisor.
     # This lets us clean up training jobs without killing unrelated Docker execs.
@@ -684,7 +842,8 @@ def check_cli(kind, *, total=False):
     reconciliation separately; advertised flags alone are not proof of compatible
     accounting semantics.
     """
-    binary = "codex" if kind == "codex" else "claude"
+    binary = {"codex": "codex", "claude-code": "claude",
+              "antigravity": str(Path.home() / ".local/bin/agy")}[kind]
     result = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=30, check=True)
     match = re.search(r"\b\d+\.\d+\.\d+(?:[-+][\w.\-]+)?\b", result.stdout + " " + result.stderr)
     if not match:
@@ -692,8 +851,11 @@ def check_cli(kind, *, total=False):
     args = [binary, "exec", "--help"] if kind == "codex" else [binary, "--help"]
     help_result = subprocess.run(args, capture_output=True, text=True, timeout=30, check=True)
     help_text = help_result.stdout + " " + help_result.stderr
-    required = ("--json",) if kind == "codex" else (
-        "--output-format", "--continue", "--include-partial-messages", "--disallowedTools")
+    required = {
+        "codex": ("--json",),
+        "claude-code": ("--output-format", "--continue", "--include-partial-messages", "--disallowedTools"),
+        "antigravity": AGY_REQUIRED_FLAGS + ("stream-json",),
+    }[kind]
     missing = [flag for flag in required if flag not in help_text]
     if missing:
         raise AccountingError(f"{binary} is missing required budget capabilities: {', '.join(missing)}")
@@ -708,6 +870,14 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
     quick = 0
     reason = "agent_exit"
     complete = False
+
+    def accounting_failure(detail):
+        nonlocal reason, complete
+        if reason != ledger.budget_reason:
+            reason = "accounting_error"
+        complete = False
+        ledger.detail = detail
+
     # Signal handlers allow normal finalization when the runner is stopped.
     def interrupted(signum, frame):
         raise AccountingError(f"supervisor interrupted by signal {signum}")
@@ -719,12 +889,14 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
         ledger.write()
         if cfg["kind"] == "claude-code":
             meter = ClaudeMeter(ledger, cfg["output"])
+        elif cfg["kind"] == "antigravity":
+            meter = AgyMeter(ledger, cfg["output"])
         else:
             home = os.environ.get("CODEX_HOME")
             if not home:
                 raise AccountingError("Harbor CODEX_HOME missing")
             meter = CodexMeter(ledger, cfg["output"], home)
-        output = meter.tail if isinstance(meter, ClaudeMeter) else meter.output
+        output = meter.output if isinstance(meter, CodexMeter) else meter.tail
         if output.path.exists():
             raise AccountingError("existing agent output in new budget trial")
         if isinstance(meter, CodexMeter) and list(meter.root.rglob("rollout-*.jsonl")):
@@ -763,13 +935,15 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
                 # The tee stream and Codex session file must attach before
                 # accepting an indefinitely running model invocation.
                 if time.monotonic()-started > 60:
-                    output = meter.tail if isinstance(meter, ClaudeMeter) else meter.output
                     if not output.path.exists() or (isinstance(meter, CodexMeter) and meter.rollout is None):
                         raise AccountingError("live usage instrumentation did not attach")
+                    if isinstance(meter, AgyMeter) and not meter.initialized:
+                        raise AccountingError("Antigravity stream did not initialize")
                     if isinstance(meter, ClaudeMeter) and meter.live and meter.stream_count == 0:
                         raise AccountingError("Claude raw streaming usage did not attach")
                 time.sleep(poll_interval)
             if cutoff:
+                reason = cutoff
                 ledger.interrupted = proc.poll() is None
                 stop_children(proc)
             rc = proc.wait()
@@ -792,26 +966,27 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
                 reason, complete = "agent_exit", True
                 break
     except (AccountingError, OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as exc:
-        reason, complete = "accounting_error", False
-        ledger.detail = str(exc)
+        accounting_failure(str(exc))
         print("[budget] " + str(exc), file=sys.stderr, flush=True)
     finally:
         try:
             stop_children(proc)
         except (OSError, subprocess.SubprocessError) as exc:
-            reason, complete = "accounting_error", False
-            ledger.detail = "research process cleanup failed: " + str(exc)
+            accounting_failure("research process cleanup failed: " + str(exc))
         # Record any last emitted complete events, but never resume.
         if meter is not None:
             try:
                 meter.poll(final=True)
             except (AccountingError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
-                reason, complete = "accounting_error", False
-                ledger.detail = str(exc)
+                accounting_failure(str(exc))
+        if (ledger.interrupted or reason == ledger.budget_reason) and isinstance(meter, ClaudeMeter) and meter.stream is not None:
+            ledger.inflight_usage_unreconciled = True
+            accounting_failure(ledger.detail or "Claude request was interrupted before final usage")
         ledger.end = time.monotonic()
         ledger.reason, ledger.complete = reason, complete
         if ledger.gpu_rate:
-            ledger.log_event(provider="runner", event="research_end")
+            ledger.log_event(provider="runner", event="research_end", stop_reason=reason,
+                             inflight_usage_unreconciled=ledger.inflight_usage_unreconciled)
         else:
             ledger.write()
         for sig, handler in previous.items():
