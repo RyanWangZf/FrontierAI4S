@@ -17,7 +17,7 @@ import shlex
 
 from harbor.agents.installed.codex import Codex
 
-from harbor_ext import budget, submission_prompt, trial_options
+from harbor_ext import budget, trial_options
 
 CONTINUE_PROMPT = (
     "Continue the research. There is no end point: pick up from your research notes and the latest "
@@ -51,7 +51,6 @@ class ContinuingCodex(Codex):
         return super().parse_version(stdout)
 
     async def run(self, instruction, environment, context):
-        instruction = submission_prompt.augment(instruction)
         self._first_instruction = shlex.quote(instruction)
         return await super().run(instruction, environment, context)
 

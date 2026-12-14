@@ -8,8 +8,8 @@
 #   submission/                the package the agent published
 #   agent/                     the agent's trajectory and session logs
 #   notes/                     the agent's markdown notes from /workspace/research
-#   snapshots/                 every version the agent published, by seconds since start
-# Score snapshots afterwards for reward over time: score_snapshots.sh NAME [K].
+#   submissions/               automatically archived packages and independent evaluations
+# Score pending submissions afterwards: score_submissions.sh NAME [all|final|sampled].
 # With GRACE_SECONDS=N (off by default) the agent gets a separate submission-only window of N
 # seconds after HOURS. The window is not research time: reward.json and submission/ stay the
 # package from the end of research, and a package the window changed is kept and scored apart as
@@ -49,7 +49,7 @@ echo "[run] $name: $AGENT_KIND on $task (research seconds: ${research_seconds:-u
 trial_pid=$!
 until $DOCKER ps --format '{{.Names}}' | grep -q "^run-$name$" || ! kill -0 $trial_pid 2>/dev/null; do sleep 5; done
 # The legacy sampler remains necessary for the existing grace-window boundary
-# recovery. Ordinary research uses explicit events, not mutable-directory polling.
+# recovery. Ordinary research uses filesystem events, not periodic directory scans.
 snapshot_pid=""
 if [ "${LEGACY_SNAPSHOTS:-0}" = 1 ] || [ "${GRACE_SECONDS%.*}" -gt 0 ]; then
   "$here/snapshot.sh" "$name" "$out" > "$out/snapshot.log" 2>&1 &
@@ -82,8 +82,8 @@ if [ -f "$out/grace-period.json" ]; then
   final_time=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["research_end_epoch"])' "$out/grace-period.json")
   grace_time=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["grace_end_epoch"])' "$out/grace-period.json")
 fi
-# Always archive the final artifact as a separate event, even for legacy
-# agents that did not call frontier-submit. Grace is kept separate as before.
+# Always archive the final artifact as a separate event, even
+# if the watcher missed the last filesystem event. Grace is kept separate as before.
 if published "$out/submission"; then
   final_id=$(python3 "$here/submission.py" archive "$root" "$out/submission" final --captured-at "$final_time")
 fi
@@ -113,7 +113,7 @@ PY
 copy_result "$final_id" ""
 copy_result "$grace_id" "-grace"
 if [ -z "$final_id" ] && [ -z "$grace_id" ]; then
-  echo "[run] no final package was published; explicit archives (if any) are retained; see $out/trial.log"
+  echo "[run] no final package was published; automatic archives (if any) are retained; see $out/trial.log"
   exit 1
 fi
 echo "[run] results in $out"; cat "$out/reward.json" 2>/dev/null || echo "[run] no reward; see $out/verify.log"

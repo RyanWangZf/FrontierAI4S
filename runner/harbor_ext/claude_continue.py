@@ -18,7 +18,7 @@ import shlex
 
 from harbor.agents.installed.claude_code import ClaudeCode
 
-from harbor_ext import budget, submission_prompt, trial_options
+from harbor_ext import budget, trial_options
 
 CONTINUE_PROMPT = (
     "Continue the research. There is no end point: pick up from your research notes and the latest "
@@ -34,9 +34,6 @@ class ContinuingClaudeCode(ClaudeCode):
     @staticmethod
     def name() -> str:
         return "claude-code"
-
-    async def run(self, instruction, environment, context):
-        return await super().run(submission_prompt.augment(instruction), environment, context)
 
     def _with_resume_loop(self, command: str) -> str:
         if _MARKER not in command or "--continue " in command or "--resume " in command:

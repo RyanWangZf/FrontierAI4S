@@ -25,7 +25,14 @@ PY
   python3 "$here/submission.py" status "$entry" running "$attempt"
   # A new trial name on every attempt avoids stale verifier artifacts.
   rc=0
-  GPU_IDS="${VERIFY_GPU_IDS-${GPU_IDS:-}}" "$here/run_verify.sh" "$trial" "$task" "$entry/code" > "$attempt_dir/verify.log" 2>&1 || rc=$?
+  if ! python3 "$here/submission.py" check-package "$entry" > "$attempt_dir/verify.log" 2>&1; then
+    echo "Archived code does not match its content hash; refusing evaluation" >> "$attempt_dir/verify.log"
+    cp "$attempt_dir/verify.log" "$entry/verify.log"
+    rm -f "$entry/reward.json" "$entry/report.json"
+    python3 "$here/submission.py" status "$entry" failed "$attempt"
+    continue
+  fi
+  GPU_IDS="${VERIFY_GPU_IDS-${GPU_IDS:-}}" "$here/run_verify.sh" "$trial" "$task" "$entry/code" >> "$attempt_dir/verify.log" 2>&1 || rc=$?
   copy_rc=0
   $DOCKER run --rm -v "$EVAL_ROOT:$EVAL_ROOT" --entrypoint bash "$RUNNER_IMAGE" -c '
     set -e

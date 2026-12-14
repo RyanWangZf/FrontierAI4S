@@ -1,4 +1,4 @@
-"""Offline coverage of explicit archive events, numbering and evaluation selection."""
+"""Offline coverage of automatic capture, transport, numbering and evaluation selection."""
 import io
 import json
 import os
@@ -48,6 +48,47 @@ class SubmissionTests(unittest.TestCase):
         if self.server.poll() is None:
             self.server.terminate()
         self.server.wait(timeout=5)
+
+    def wait_for_entries(self, count):
+        for _ in range(400):
+            if len(submission.entries(self.root)) >= count:
+                return
+            time.sleep(0.02)
+        self.fail(f"expected {count} archived submissions")
+
+    def test_automatic_atomic_publish_and_inplace_write(self):
+        ready = self.base / "ready"
+        watcher = subprocess.Popen(
+            [sys.executable, str(RUNNER / "submission.py"), "watch",
+             str(self.package), str(ready), "--address", str(self.address),
+             "--quiet", "0.1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        def stop():
+            watcher.terminate()
+            watcher.wait(timeout=5)
+        self.addCleanup(stop)
+        for _ in range(200):
+            if ready.exists():
+                break
+            time.sleep(0.01)
+        else:
+            self.fail("watcher did not start")
+        self.wait_for_entries(1)
+        staged = self.base / "stage"
+        staged.mkdir()
+        (staged / "infer.sh").write_text("second")
+        self.package.rename(self.base / "old")
+        staged.rename(self.package)
+        self.wait_for_entries(2)
+        (self.package / "infer.sh").write_text("third")
+        self.wait_for_entries(3)
+        self.assertEqual([(p / "code/infer.sh").read_text()
+                          for p in submission.entries(self.root)],
+                         ["first", "second", "third"])
+
+    def test_consecutive_duplicate_content_is_deduplicated(self):
+        self.assertEqual(submission.submit(self.package, self.address), "000001")
+        self.assertEqual(submission.submit(self.package, self.address), "000001")
+        self.assertEqual(len(submission.entries(self.root)), 1)
 
     def test_rapid_events_capture_exact_versions(self):
         self.assertEqual(submission.submit(self.package, self.address), "000001")

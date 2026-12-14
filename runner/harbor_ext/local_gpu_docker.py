@@ -32,7 +32,22 @@ class LocalGpuDockerEnvironment(DockerEnvironment):
         if self._is_verifier and os.environ.get("HARBOR_SKIP_VERIFIER") == "1":
             raise RuntimeError("verification deferred: HARBOR_SKIP_VERIFIER=1 (score the saved package "
                                "with the task's full verifier resources)")
-        return await super().start(force_build)
+        await super().start(force_build)
+        if os.environ.get("FRONTIER_SUBMIT_SOCKET_DIR") and not self._is_verifier:
+            # Start before the model sees its task. No agent prompt, tool call,
+            # or changes to the task's publication helper are needed.
+            result = await self.exec(command=(
+                "mkdir -p /logs/agent; ready=$(mktemp /tmp/frontier-watch.XXXXXXXX); "
+                "rm -f \"$ready\"; "
+                "nohup python3 /opt/frontier-submission.py watch /workspace/submission "
+                "\"$ready\" </dev/null >/logs/agent/submission-watcher.log 2>&1 & pid=$!; "
+                "for i in $(seq 1 100); do "
+                "if [ -f \"$ready\" ]; then rm -f \"$ready\"; exit 0; fi; "
+                "kill -0 \"$pid\" 2>/dev/null || break; sleep 0.1; done; "
+                "cat /logs/agent/submission-watcher.log >&2; exit 1"
+            ), timeout_sec=20, user="root")
+            if result.return_code != 0:
+                raise RuntimeError("submission watcher failed to start: " + (result.stderr or ""))
 
     @property
     def capabilities(self) -> EnvironmentCapabilities:
@@ -55,7 +70,7 @@ class LocalGpuDockerEnvironment(DockerEnvironment):
             path.write_text(json.dumps({"services": {"main": {"volumes": [
                 {"type": "bind", "source": submit_dir, "target": "/run/frontier-submit", "read_only": True,
                  "bind": {"create_host_path": False}},
-                {"type": "bind", "source": str(client), "target": "/usr/local/bin/frontier-submit",
+                {"type": "bind", "source": str(client), "target": "/opt/frontier-submission.py",
                  "read_only": True, "bind": {"create_host_path": False}},
             ]}}}))
             paths.append(path)

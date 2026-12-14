@@ -25,7 +25,7 @@ import shlex
 
 from harbor.agents.installed.antigravity_cli import AntigravityCli
 
-from harbor_ext import budget, submission_prompt, trial_options
+from harbor_ext import budget, trial_options
 
 CONTINUE_PROMPT = (
     "Continue the research. There is no end point: pick up from your research notes and the latest "
@@ -84,7 +84,7 @@ class ContinuingAntigravity(AntigravityCli):
 
     async def run(self, instruction, environment, context):
         try:
-            return await super().run(submission_prompt.augment(instruction), environment, context)
+            return await super().run(instruction, environment, context)
         finally:
             if os.environ.get("AGY_OAUTH_FILE"):
                 await self.exec_as_agent(environment, command=f"rm -f -- {_OAUTH_CACHE}")
