@@ -55,7 +55,12 @@ if [ "${GRACE_SECONDS%.*}" -gt 0 ] 2>/dev/null; then
 fi
 budget_enabled || timeout_args=(--agent-timeout "$agent_timeout")
 mkdir -p "$EVAL_ROOT/trials" "$EVAL_ROOT/research/$name"
-$DOCKER run --rm --name "run-$name" $(runner_mounts) -w "$EVAL_ROOT" \
+submit_options=()
+if [ -n "${FRONTIER_SUBMIT_SOCKET_DIR:-}" ]; then
+  submit_options+=(-e "FRONTIER_SUBMIT_SOCKET_DIR=$FRONTIER_SUBMIT_SOCKET_DIR"
+    -v "$FRONTIER_SUBMIT_SOCKET_DIR:$FRONTIER_SUBMIT_SOCKET_DIR:ro")
+fi
+$DOCKER run --rm --name "run-$name" $(runner_mounts) "${submit_options[@]}" -w "$EVAL_ROOT" \
   -e PYTHONPATH="$HARNESS_DIR" -e HARBOR_GPU_DEVICE_IDS="${GPU_IDS:-}" "${cap[@]}" -e HARBOR_SKIP_VERIFIER=1 -e HARBOR_BUILD_NETWORK="${HARBOR_BUILD_NETWORK:-}" \
   "${auth[@]}" "${options[@]}" -e TASK_RESEARCH_DIR="$EVAL_ROOT/research/$name" --env-file "$data_env" \
   "$RUNNER_IMAGE" "${launcher[@]}" trial start -p "$TASKS_DIR/$task" "${agent[@]}" \

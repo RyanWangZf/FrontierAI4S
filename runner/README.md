@@ -8,7 +8,9 @@ task's own verifier.
 | `run.sh TASK [NAME]` | one command: session, collection, independent score |
 | `prepare.sh TASK DATA_ROOT` | downloads or builds a task's data, writes `$EVAL_ROOT/envs/TASK.env` |
 | `selftest.sh` | install check on a 1-minute task (no GPU): expect reward 1 and a few resumed turns |
-| `snapshot.sh` | started by `run.sh`: keeps every version of `/workspace/submission` the agent publishes |
+| `submission.py` | event-driven archive server, client and numbered submission metadata |
+| `score_submissions.sh NAME [all\|final\|sampled] [K]` | score the archived code; results stay in each numbered directory |
+| `snapshot.sh` | legacy polling collector (grace-window boundary or `LEGACY_SNAPSHOTS=1`) |
 | `score_snapshots.sh NAME [K]` | scores K snapshots spread over the run plus the last: reward over time in `curve.tsv` |
 | `run_trial.sh`, `run_verify.sh` | the two halves of `run.sh` |
 | `config.sh` | every setting, overridable from the environment |
@@ -128,10 +130,13 @@ AGENT_KIND=claude-code HOURS=48 runner/run.sh single-cell-perturbation-predictio
   - `submission/` (the published package);
   - `agent/` (trajectory and session logs);
   - `notes/` (the agent's markdown notes from `/workspace/research`);
-  - `snapshots/` (every published version, with `index.tsv`).
+  - `submissions/000001/`, `000002/`, ... (each contains `code/`, `metadata.json`, and, after evaluation, `reward.json`, optional `report.json`, `verify.log`, and `attempts/`);
+  - `snapshots/` (legacy collector only when enabled or needed for grace).
 
   Copy them somewhere durable after each run.
-- **Snapshots and curves.** Every `SNAPSHOT_INTERVAL` seconds (default 60), `snapshot.sh` hashes the package's file list and copies the package when it changed. It keeps the copy only if the hash is unchanged after copying, so a half-written package is never kept. `score_snapshots.sh NAME 6` then scores 6 evenly spaced snapshots plus the last with the task's verifier and writes `curve.tsv`: hours since start, then one column per reward key. Each point costs one verifier run.
+- **Event-driven submissions.** After preparing and atomically publishing a complete candidate, the agent runs `frontier-submit /workspace/submission` (default path is optional). The client streams a tar package to a host-owned Unix socket and waits for the numbered ID. Keep the package unchanged until acknowledgement. No official score is returned to the agent. Every acknowledged event has an independent directory; rapid successive submissions are not collapsed by polling. Unsuccessful/incomplete captures do not publish an ID. The server requires Python's `tarfile.data_filter` (Python 3.12 or a patched older Python); external/absolute symlinks and special files are rejected. The host requires enough temporary disk space for one additional tar package. Use a fresh run name.
+- **Evaluation.** By default, after the research session ends, all archived submissions are evaluated serially with the existing independent verifier. Each entry has content hash, capture timestamp, elapsed seconds from archive-server start (includes startup, not exact agent API time), kind, and evaluation status. Every attempt retains its own logs/results; the entry root exposes the latest attempt. `SUBMISSION_EVAL_POLICY=final` scores only the final/grace packages; `SUBMISSION_EVAL_POLICY=sampled SUBMISSION_EVAL_SAMPLES=6` scores selected research events plus final/grace. All events are archived regardless of policy. `bash runner/score_submissions.sh NAME all` fills pending/failed evaluations later. Top-level `reward.json` remains the agent's final chosen submission score, not the maximum sealed score. Final artifacts are archived separately even when identical to an earlier explicit event. Grace-window events are excluded from the research curve.
+- **Legacy snapshots and curves.** `score_snapshots.sh NAME 6` routes new runs to sampled submission scoring and still supports older polling-only results. `curve.tsv` retains its hours/reward format. The existing polling collector is retained for the grace boundary and can optionally be enabled with `LEGACY_SNAPSHOTS=1`; it does not define explicit submission events.
 - **Continuation.** Codex and Claude Code end their turn whenever the model answers without a tool call ("research remains active …"), even while training runs in the background. The continuing agents resume the same thread with a prompt that mentions no time budget, until Harbor's agent timeout (`HOURS`). Three resumes in a row that end within 120 s stop the loop. The tasks never tell the agent its budget.
 - **Reasoning effort.** `CODEX_REASONING` sets Codex's effort (default `medium`). `CLAUDE_REASONING` sets Claude Code's (`low`, `medium`, `high`, `xhigh` or `max`); left empty, Claude Code uses its own default.
 - **Submission window (optional).** `GRACE_SECONDS=300` gives the agent a separate, hard-limited window after `HOURS` in which it is told to stop experimenting and publish its best package.

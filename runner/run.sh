@@ -23,17 +23,44 @@ if budget_enabled; then
   [[ "$name" =~ ^[a-zA-Z0-9_.-]+$ && "$name" != "." && "$name" != ".." ]] || { echo "Invalid budget trial name" >&2; exit 1; }
   mkdir -p "$EVAL_ROOT/results"; mkdir "$out" || { echo "Budget trial result name already exists: $name" >&2; exit 1; }
 else
-  mkdir -p "$out"
+  mkdir -p "$EVAL_ROOT/results"; mkdir "$out" || { echo "Trial result name already exists: $name" >&2; exit 1; }
 fi
 echo "$task" > "$out/task"; echo "$TASKS_DIR" > "$out/tasks_dir"
+# Host-owned archive: the agent sees only a read-only mount of the socket directory.
+submit_dir=$(mktemp -d /tmp/frontier-submit.XXXXXXXX); chmod 755 "$submit_dir"
+server_pid=""
+cleanup_submit() {
+  if [ -n "$server_pid" ]; then kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; fi
+  rm -rf "$submit_dir"
+}
+trap cleanup_submit EXIT
+mkdir "$out/submissions"
+python3 "$here/submission.py" serve "$out/submissions" "$submit_dir/socket" > "$out/submission.log" 2>&1 &
+server_pid=$!
+for _ in $(seq 1 100); do
+  [ ! -S "$submit_dir/socket" ] || break
+  kill -0 "$server_pid" 2>/dev/null || { cat "$out/submission.log" >&2; exit 1; }
+  sleep 0.1
+done
+[ -S "$submit_dir/socket" ] || { echo "Submission server did not start" >&2; exit 1; }
+export FRONTIER_SUBMIT_SOCKET_DIR="$submit_dir"
 echo "[run] $name: $AGENT_KIND on $task (research seconds: ${research_seconds:-unlimited}, API-only budget: ${API_BUDGET_USD:-unlimited}, total budget: ${TOTAL_BUDGET_USD:-unlimited}, GPUs: ${GPUS:-task})"
 "$here/run_trial.sh" "$name" "$task" "${HOURS:-}" > "$out/trial.log" 2>&1 &
 trial_pid=$!
 until $DOCKER ps --format '{{.Names}}' | grep -q "^run-$name$" || ! kill -0 $trial_pid 2>/dev/null; do sleep 5; done
-"$here/snapshot.sh" "$name" "$out" > "$out/snapshot.log" 2>&1 &
+# The legacy sampler remains necessary for the existing grace-window boundary
+# recovery. Ordinary research uses explicit events, not mutable-directory polling.
+snapshot_pid=""
+if [ "${LEGACY_SNAPSHOTS:-0}" = 1 ] || [ "${GRACE_SECONDS%.*}" -gt 0 ]; then
+  "$here/snapshot.sh" "$name" "$out" > "$out/snapshot.log" 2>&1 &
+  snapshot_pid=$!
+fi
 wait "$trial_pid" || true
-wait || true
-echo "[run] $(($(wc -l < "$out/snapshots/index.tsv" 2>/dev/null || echo 1) - 1)) snapshot(s) kept"
+trial_end_epoch=$(date +%s)
+kill -0 "$server_pid" 2>/dev/null || { echo "Submission server exited during research" >&2; exit 1; }
+cleanup_submit; server_pid=""
+unset FRONTIER_SUBMIT_SOCKET_DIR
+[ -z "$snapshot_pid" ] || wait "$snapshot_pid" || true
 trial="$EVAL_ROOT/trials/$name"
 $DOCKER run --rm -v "$EVAL_ROOT:$EVAL_ROOT" --entrypoint bash "$RUNNER_IMAGE" -c "
   set -e; cp -a '$trial/agent' '$out/agent' 2>/dev/null || true
@@ -49,25 +76,46 @@ if [ -f "$out/agent/grace-period.json" ]; then
   echo "[run] submission window: $(python3 "$here/grace_result.py" "$out")"
 fi
 published() { [ -d "$1" ] && [ -n "$(ls -A "$1")" ]; }
-if ! published "$out/submission" && ! published "$out/submission-grace"; then
-  echo "[run] no package was published; see $out/trial.log"; exit 1
+root="$out/submissions"; final_id=""; grace_id=""
+final_time=$trial_end_epoch; grace_time=$trial_end_epoch
+if [ -f "$out/grace-period.json" ]; then
+  final_time=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["research_end_epoch"])' "$out/grace-period.json")
+  grace_time=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["grace_end_epoch"])' "$out/grace-period.json")
 fi
+# Always archive the final artifact as a separate event, even for legacy
+# agents that did not call frontier-submit. Grace is kept separate as before.
 if published "$out/submission"; then
-  echo "[run] scoring the published package"
-  GPU_IDS="${VERIFY_GPU_IDS-${GPU_IDS:-}}" "$here/run_verify.sh" "verify-$name" "$task" "$out/submission" > "$out/verify.log" 2>&1 || true
-else
-  echo "[run] no package from the research time; only the submission window published one"
+  final_id=$(python3 "$here/submission.py" archive "$root" "$out/submission" final --captured-at "$final_time")
 fi
 if published "$out/submission-grace"; then
-  echo "[run] scoring the package from the submission window separately"
-  GPU_IDS="${VERIFY_GPU_IDS-${GPU_IDS:-}}" "$here/run_verify.sh" "verify-$name-grace" "$task" "$out/submission-grace" > "$out/verify-grace.log" 2>&1 || true
+  grace_id=$(python3 "$here/submission.py" archive "$root" "$out/submission-grace" grace --captured-at "$grace_time")
 fi
-$DOCKER run --rm -v "$EVAL_ROOT:$EVAL_ROOT" --entrypoint bash "$RUNNER_IMAGE" -c "
-  for f in reward report; do
-    cp '$EVAL_ROOT/trials-verify/verify-$name/verifier/'\$f.json '$out/' 2>/dev/null || true
-    cp '$EVAL_ROOT/trials-verify/verify-$name-grace/verifier/'\$f.json '$out/'\$f-grace.json 2>/dev/null || true
-  done
-  chown -R $(id -u):$(id -g) '$out'"
+echo "[run] scoring archived submissions"
+bash "$here/score_submissions.sh" "$name" "${SUBMISSION_EVAL_POLICY:-all}" "${SUBMISSION_EVAL_SAMPLES:-6}"
+# Keep the public result contract: final chosen package, never the best
+# sealed score among all candidates. Failed attempts remain in their entry.
+copy_result() {
+  local id=$1 suffix=$2 entry
+  [ -n "$id" ] || return 0
+  entry="$root/$id"
+  [ ! -f "$entry/verify.log" ] || cp "$entry/verify.log" "$out/verify$suffix.log"
+  if python3 - "$entry" <<'PY'
+import json, pathlib, sys
+m = json.loads((pathlib.Path(sys.argv[1]) / "metadata.json").read_text())
+sys.exit(0 if m["evaluation_status"] == "completed" else 1)
+PY
+  then
+    for f in reward report; do
+      [ ! -f "$entry/$f.json" ] || cp "$entry/$f.json" "$out/$f$suffix.json"
+    done
+  fi
+}
+copy_result "$final_id" ""
+copy_result "$grace_id" "-grace"
+if [ -z "$final_id" ] && [ -z "$grace_id" ]; then
+  echo "[run] no final package was published; explicit archives (if any) are retained; see $out/trial.log"
+  exit 1
+fi
 echo "[run] results in $out"; cat "$out/reward.json" 2>/dev/null || echo "[run] no reward; see $out/verify.log"
 if [ -f "$out/reward-grace.json" ]; then echo "[run] submission window (not research time):"; cat "$out/reward-grace.json"; fi
 

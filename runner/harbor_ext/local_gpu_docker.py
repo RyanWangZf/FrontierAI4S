@@ -48,6 +48,17 @@ class LocalGpuDockerEnvironment(DockerEnvironment):
             path = Path(self._gpu_overlay_dir.name) / "docker-compose-build-network.json"
             path.write_text(json.dumps({"services": {"main": {"build": {"network": network}}}}))
             paths.append(path)
+        submit_dir = os.environ.get("FRONTIER_SUBMIT_SOCKET_DIR")
+        if submit_dir and not self._is_verifier:
+            path = Path(self._gpu_overlay_dir.name) / "docker-compose-submission.json"
+            client = Path(__file__).resolve().parents[1] / "submission.py"
+            path.write_text(json.dumps({"services": {"main": {"volumes": [
+                {"type": "bind", "source": submit_dir, "target": "/run/frontier-submit", "read_only": True,
+                 "bind": {"create_host_path": False}},
+                {"type": "bind", "source": str(client), "target": "/usr/local/bin/frontier-submit",
+                 "read_only": True, "bind": {"create_host_path": False}},
+            ]}}}))
+            paths.append(path)
         n = self._effective_gpus
         cap = os.environ.get("HARBOR_GPU_CAP")
         if cap:   # codex-eval: every session gets at most this many GPUs (1), whatever the task declares
