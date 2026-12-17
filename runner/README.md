@@ -100,9 +100,9 @@ python3 runner/campaign.py score --config "$cfg" --run "$trial"
 runner image, prepared env files and H100 identity. It makes no model calls.
 Add `--run NAME` to check one route and track. The launch unit is one trial
 per allocated GPU. The caller handles scheduling and exclusive device assignment.
-Existing trial names cannot restart with fresh spend. This Docker workflow does
-not submit Slurm jobs or checkpoint an interrupted allocation. Do not start a
-long run under a shorter allocation without cross-allocation recovery.
+Existing trial names cannot restart with fresh spend. For four-hour Slurm
+allocations use [the segmented campaign controller](SLURM_CAMPAIGN.md)
+from the first allocation. A standalone trial cannot be converted mid-run.
 
 Research uses one H100. `score` evaluates the archives independently and
 publishes the final package's reward, preserving full verifier resources

@@ -74,6 +74,19 @@ class LocalGpuDockerEnvironment(DockerEnvironment):
                  "read_only": True, "bind": {"create_host_path": False}},
             ]}}}))
             paths.append(path)
+        state = os.environ.get("FRONTIER_STATE_DIR")
+        if state and not self._is_verifier:
+            # A Docker volume seeds the empty bind directory from the task image
+            # on first use. Subsequent nodes see the same nonempty Lustre tree.
+            path = Path(self._gpu_overlay_dir.name) / "docker-compose-continuation.json"
+            workspace = {"driver": "local", "driver_opts": {
+                "type": "none", "o": "bind", "device": str(Path(state) / "workspace")}}
+            mounts = [{"type": "volume", "source": "frontier_workspace", "target": "/workspace"},
+                      {"type": "bind", "source": str(Path(state) / "sessions"),
+                       "target": "/run/frontier-session", "bind": {"create_host_path": False}}]
+            path.write_text(json.dumps({"volumes": {"frontier_workspace": workspace},
+                                        "services": {"main": {"volumes": mounts}}}))
+            paths.append(path)
         n = self._effective_gpus
         cap = os.environ.get("HARBOR_GPU_CAP")
         if cap:   # codex-eval: every session gets at most this many GPUs (1), whatever the task declares

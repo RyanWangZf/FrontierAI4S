@@ -28,6 +28,11 @@ if [ "${GPUS:-task}" != task ]; then resources+=(--override-gpus "$GPUS"); cap=(
 options=(); agent_timeout=$research_seconds; launcher=(harbor); timeout_args=()
 if budget_enabled; then
   launcher=(python3 -m harbor_ext.budget_trial)
+  if [ -n "${FRONTIER_SEGMENT:-}" ]; then
+    # sudo may clear the caller environment. Pass only non-secret metadata.
+    options=(-e "FRONTIER_SEGMENT=$FRONTIER_SEGMENT" -e "FRONTIER_STATE_DIR=${FRONTIER_STATE_DIR:?}"
+             -e "FRONTIER_PREVIOUS=${FRONTIER_PREVIOUS:-}")
+  fi
   if [ "$AGENT_KIND" = codex ]; then
     auth_mode=codex-auth-json
   elif [ "$AGENT_KIND" = antigravity ]; then
@@ -52,7 +57,7 @@ if budget_enabled; then
     -e "HARBOR_TOTAL_BUDGET_USD=$TOTAL_BUDGET_USD" -e "HARBOR_TOTAL_BUDGET_HEADROOM_USD=$TOTAL_BUDGET_HEADROOM_USD"
     -e "HARBOR_GPU_HOURLY_RATE_USD=$gpu_rate"
     -e "HARBOR_BUDGET_GPUS=${GPUS:-task}" -e "HARBOR_BUDGET_SECONDS=$research_seconds" -e "HARBOR_BUDGET_MODEL=$(budget_model)"
-    -e "HARBOR_BUDGET_TRIAL=$name" -e "HARBOR_BUDGET_AUTH_MODE=$auth_mode")
+    -e "HARBOR_BUDGET_TRIAL=${FRONTIER_LOGICAL_TRIAL:-$name}" -e "HARBOR_BUDGET_AUTH_MODE=$auth_mode")
 fi
 if [ "${GRACE_SECONDS%.*}" -gt 0 ] 2>/dev/null; then
   # The agent's own script ends research after HOURS, waits one snapshot interval so the collector
@@ -62,7 +67,7 @@ if [ "${GRACE_SECONDS%.*}" -gt 0 ] 2>/dev/null; then
   agent_timeout=$(( research_seconds + settle + ${GRACE_SECONDS%.*} + 180 ))
 fi
 budget_enabled || timeout_args=(--agent-timeout "$agent_timeout")
-mkdir -p "$EVAL_ROOT/trials" "$EVAL_ROOT/research/$name"
+mkdir -p "$EVAL_ROOT/trials" "$EVAL_ROOT/research/${FRONTIER_LOGICAL_TRIAL:-$name}"
 submit_options=()
 if [ -n "${FRONTIER_SUBMIT_SOCKET_DIR:-}" ]; then
   submit_options+=(-e "FRONTIER_SUBMIT_SOCKET_DIR=$FRONTIER_SUBMIT_SOCKET_DIR"
@@ -70,7 +75,7 @@ if [ -n "${FRONTIER_SUBMIT_SOCKET_DIR:-}" ]; then
 fi
 $DOCKER run --rm --name "run-$name" $(runner_mounts) "${submit_options[@]}" -w "$EVAL_ROOT" \
   -e PYTHONPATH="$HARNESS_DIR" -e HARBOR_GPU_DEVICE_IDS="${GPU_IDS:-}" "${cap[@]}" -e HARBOR_SKIP_VERIFIER=1 -e HARBOR_BUILD_NETWORK="${HARBOR_BUILD_NETWORK:-}" \
-  "${auth[@]}" "${options[@]}" -e TASK_RESEARCH_DIR="$EVAL_ROOT/research/$name" --env-file "$data_env" \
+  "${auth[@]}" "${options[@]}" -e TASK_RESEARCH_DIR="$EVAL_ROOT/research/${FRONTIER_LOGICAL_TRIAL:-$name}" --env-file "$data_env" \
   "$RUNNER_IMAGE" "${launcher[@]}" trial start -p "$TASKS_DIR/$task" "${agent[@]}" \
   --env harbor_ext.local_gpu_docker:LocalGpuDockerEnvironment "${resources[@]}" \
   "${timeout_args[@]}" \

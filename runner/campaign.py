@@ -172,11 +172,21 @@ def main():
         for row in selected:
             out = root / "results" / row["name"]
             ledger = out / "budget.json"
+            chain = out / "slurm/chain.json"
+            job = {}
+            if chain.exists():
+                jobs = json.loads(chain.read_text())["jobs"]
+                if jobs:
+                    job = jobs[-1]
+                    active = root / "trials" / f"{row['name']}-seg{len(jobs):04d}" / "agent/budget.json"
+                    if not job.get("done") and active.exists():
+                        ledger = active
             if not ledger.exists():
                 ledger = root / "trials" / row["name"] / "agent" / "budget.json"
             data = json.loads(ledger.read_text()) if ledger.exists() else {}
             print(json.dumps(dict(name=row["name"], started=out.exists(),
                                   scored=(out / "reward.json").is_file(),
+                                  segment=job.get("number"), slurm_job_id=job.get("id"),
                                   **{k: data.get(k) for k in ("budget_valid", "stop_reason", "api_cost_usd",
                                                               "gpu_hours", "gpu_cost_usd")})))
         return

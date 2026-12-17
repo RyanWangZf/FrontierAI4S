@@ -34,7 +34,11 @@ cleanup_submit() {
   rm -rf "$submit_dir"
 }
 trap cleanup_submit EXIT
-mkdir "$out/submissions"
+if [ -n "${FRONTIER_SEGMENT:-}" ]; then
+  ln -s "$EVAL_ROOT/results/${FRONTIER_LOGICAL_TRIAL:?}/submissions" "$out/submissions"
+else
+  mkdir "$out/submissions"
+fi
 python3 "$here/submission.py" serve "$out/submissions" "$submit_dir/socket" > "$out/submission.log" 2>&1 &
 server_pid=$!
 for _ in $(seq 1 100); do
@@ -65,12 +69,21 @@ trial="$EVAL_ROOT/trials/$name"
 $DOCKER run --rm -v "$EVAL_ROOT:$EVAL_ROOT" --entrypoint bash "$RUNNER_IMAGE" -c "
   set -e; cp -a '$trial/agent' '$out/agent' 2>/dev/null || true
   if [ -d '$trial/artifacts/workspace/submission' ]; then cp -a '$trial/artifacts/workspace/submission' '$out/submission'; fi
-  mkdir -p '$out/notes'; cd '$EVAL_ROOT/research/$name' 2>/dev/null && find . -name '*.md' -size -2M -exec cp --parents {} '$out/notes/' \; || true
+  mkdir -p '$out/notes'; cd '$EVAL_ROOT/research/${FRONTIER_LOGICAL_TRIAL:-$name}' 2>/dev/null && find . -name '*.md' -size -2M -exec cp --parents {} '$out/notes/' \; || true
   chown -R $(id -u):$(id -g) '$out'"
 if budget_enabled; then
   for f in budget.json budget-usage.jsonl; do
     [ ! -f "$out/agent/$f" ] || cp "$out/agent/$f" "$out/$f"
   done
+fi
+if [ -n "${FRONTIER_SEGMENT:-}" ] && python3 - "$out/budget.json" <<'PYTHON'
+import json, sys
+sys.exit(json.load(open(sys.argv[1]))["stop_reason"] != "segment_end")
+PYTHON
+then
+  # A boundary needs a checkpoint, not a published package or a reward.
+  test -s "$out/agent/continuation.json"
+  exit 0
 fi
 if [ -f "$out/agent/grace-period.json" ]; then
   echo "[run] submission window: $(python3 "$here/grace_result.py" "$out")"
