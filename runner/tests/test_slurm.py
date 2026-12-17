@@ -1,0 +1,119 @@
+"""Exercise the host CLI and remote controller without SSH or a GPU."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+CLI = Path(__file__).resolve().parents[1] / "slurm.py"
+
+
+class SlurmTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        self.root = self.base / "jobs"
+        self.config = dict(host="cluster", root=str(self.root), max_nodes=2,
+                           max_gpus=4, gpus_per_node=8)
+        self.path = self.base / "config.json"
+        self.script = self.base / "trial.sh"
+        self.script.write_text('echo "$PWD" > "$OUTPUT_DIR/result"\n')
+        self.env = dict(os.environ, PATH=str(self.base) + os.pathsep + os.environ["PATH"],
+                        MOCK=str(self.base))
+        self.tool("ssh", 'exec python3 -')
+        self.tool("squeue", 'cat "$MOCK/queue"')
+        self.tool("sacct", 'cat "$MOCK/accounting"')
+        self.tool("srun", '''
+for arg in "$@"; do
+    case "$arg" in
+        --job-name=*) name=${arg#*=} ;;
+        --gres=gpu:*) count=${arg##*:} ;;
+    esac
+done
+echo "42|$name|PENDING|1|cpu=1,gres/gpu=$count|gres/gpu:$count|" >> "$MOCK/queue"
+bash run.sh
+''')
+        self.queue = self.base / "queue"
+        self.queue.write_text("5|manual|RUNNING|1|cpu=1|N/A|cpu01\n")
+        (self.base / "accounting").touch()
+
+    def tool(self, name, code):
+        path = self.base / name
+        path.write_text("#!/bin/sh\nset -eu\n" + code + "\n")
+        path.chmod(0o700)
+
+    def start(self, *args):
+        self.path.write_text(json.dumps(self.config))
+        return subprocess.Popen([sys.executable, str(CLI), "--config", str(self.path), *args],
+                                env=self.env, text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE)
+
+    def call(self, *args, code=0):
+        proc = self.start(*args)
+        out, err = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, code, (out, err))
+        return json.loads(out) if out else None
+
+    def test_plan_and_validation(self):
+        cmd = self.call("plan", "test", self.script)["command"]
+        self.assertIn("--gres=gpu:1", cmd)
+        self.assertIn("--nodes=1", cmd)
+        self.assertFalse(list(self.root.glob("fa-*")))
+        for options in (["--minutes", "241"], ["--gpus", "0"], ["--gpus", "9"]):
+            self.call("submit", "test", self.script, *options, code=2)
+        self.call("submit", "../bad", self.script, code=2)
+
+    def test_concurrent_pending_and_release(self):
+        procs = [self.start("submit", "trial", self.script, "--gpus", "3") for _ in range(2)]
+        results = [p.communicate(timeout=10) for p in procs]
+        self.assertEqual(sorted(p.returncode for p in procs), [0, 1], results)
+        status = self.call("status")
+        self.assertEqual((status["gpus"], status["nodes"]), (3, 1))
+        job = status["active"][0]
+        self.assertEqual(job["id"], "42")
+        work = Path(job["directory"])
+        self.assertEqual((work / "output/result").read_text().strip(), str(work))
+        self.queue.write_text(f'42|{job["name"]}|RUNNING|1|cpu=1,gres/gpu=3|gpu:3|node7\n')
+        self.config["max_nodes"] = 1
+        self.call("plan", "next", self.script, code=1)
+        self.assertEqual(self.call("status")["active"][0]["hosts"], "node7")
+        self.queue.write_text("")
+        self.call("plan", "next", self.script, code=1)
+        (self.base / "accounting").write_text(f'42|{job["name"]}|COMPLETED\n')
+        self.assertEqual(self.call("plan", "next", self.script)["gpus"], 0)
+
+    def test_scaling_limits(self):
+        self.root.mkdir()
+        lines = []
+        for i in range(4):
+            name = f"fa-trial-{i}"
+            work = self.root / name
+            work.mkdir()
+            job = dict(id=str(i), name=name, state="RUNNING", gpus=8)
+            (work / "record.json").write_text(json.dumps(job))
+            lines.append(f"{i}|{name}|RUNNING|1|cpu=8,gres/gpu=8|gpu:8|node{i}\n")
+        self.queue.write_text("".join(lines))
+        self.config.update(max_nodes=8, max_gpus=32)
+        self.call("plan", "next", self.script, code=1)
+        self.config.update(max_nodes=4, max_gpus=64)
+        self.call("plan", "next", self.script, code=1)
+        self.config.update(max_nodes=8)
+        self.assertEqual(self.call("plan", "next", self.script)["gpus"], 32)
+        self.queue.write_text("".join(lines).replace("gres/gpu=8", "gres/gpu=4"))
+        self.call("plan", "next", self.script, code=1)
+
+    def test_unknown_jobs_and_failed_queries(self):
+        self.queue.write_text("7|other|RUNNING|1|cpu=1,gres/gpu=8|gpu:8|node1\n")
+        self.call("submit", "test", self.script, code=1)
+        self.config["external_job_ids"] = ["7"]
+        self.assertEqual(self.call("status")["nodes"], 0)
+        self.tool("squeue", "exit 1")
+        self.call("submit", "test", self.script, code=1)
+        self.assertFalse(list(self.root.glob("fa-*")))
+
+
+if __name__ == "__main__":
+    unittest.main()
