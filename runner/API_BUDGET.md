@@ -4,7 +4,16 @@ Status: implementation in this PR; offline tests included, live pinned-harness
 smoke tests still required before treating $200 runs as validated. CLI versions
 are recorded, not locked; require compatible flags and telemetry.
 
-## Goal
+## Inference-only comparison
+
+The [80-run campaign](README.md#80-run-inference-comparison) uses
+`API_BUDGET_USD` with `GPUS=1` and `GPU_HOURLY_RATE_USD`. In this mode
+`budget_spend_usd` equals API cost. GPU hours and cost remain visible in the
+ledger and `total_cost_usd` includes both. The combined-cost design below
+remains available separately. The campaign also implements the reference
+price policy below for hosted Anthropic-compatible endpoints via Claude Code.
+
+## Original combined-cost goal
 
 Add a per-trial USD-denominated agent budget to the existing FrontierAI4S runner,
 for Claude Code, Codex, and Antigravity. The recommended $200 experiment compares

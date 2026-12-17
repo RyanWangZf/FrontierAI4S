@@ -90,6 +90,12 @@ fi
 if published "$out/submission-grace"; then
   grace_id=$(python3 "$here/submission.py" archive "$root" "$out/submission-grace" grace --captured-at "$grace_time")
 fi
+if [ "${DEFER_SCORING:-0}" = 1 ]; then
+  echo "[run] scoring deferred; archives in $root"
+  [ -n "$final_id" ] || { echo "No final submission" >&2; exit 1; }
+  if budget_enabled; then python3 "$here/harbor_ext/budget.py" check "$out/budget.json"; fi
+  exit 0
+fi
 echo "[run] scoring archived submissions"
 bash "$here/score_submissions.sh" "$name" "${SUBMISSION_EVAL_POLICY:-all}" "${SUBMISSION_EVAL_SAMPLES:-6}"
 # Keep the public result contract: final chosen package, never the best

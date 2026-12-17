@@ -1,0 +1,11 @@
+{
+  "name": "frontier80",
+  "inference_usd": "200",
+  "gpu_hourly_usd": "2.50",
+  "agents": {
+    "neon": {"model": "google/gemini-4-neon", "reasoning": "default"},
+    "kimi": {"model": "", "reasoning": "", "base_url": "", "edition": "", "source": "", "input": "", "output": ""},
+    "glm": {"model": "", "reasoning": "", "base_url": "", "edition": "", "source": "", "input": "", "output": ""},
+    "deepseek": {"model": "", "reasoning": "", "base_url": "", "edition": "", "source": "", "input": "", "output": ""}
+  }
+}

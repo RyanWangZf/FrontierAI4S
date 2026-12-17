@@ -40,9 +40,17 @@ if budget_enabled; then
   else
     auth_mode=oauth
   fi
-  options+=(-e "HARBOR_API_BUDGET_USD=$API_BUDGET_USD" -e "HARBOR_API_BUDGET_HEADROOM_USD=$API_BUDGET_HEADROOM_USD"
+  if [ -n "${HARBOR_REFERENCE_PROFILE:-}" ]; then
+    endpoint=$(python3 -c 'import json,os; print(json.loads(os.environ["HARBOR_REFERENCE_PROFILE"])["base_url"])')
+    options+=(-e "ANTHROPIC_BASE_URL=$endpoint")
+  fi
+  gpu_rate=$GPU_HOURLY_RATE_USD
+  if [ -n "$TOTAL_BUDGET_USD" ]; then gpu_rate=${gpu_rate:-2.50}; fi
+  options+=(-e "HARBOR_REFERENCE_PROFILE=${HARBOR_REFERENCE_PROFILE:-}"
+    -e "HARBOR_BUDGET_REASONING=${HARBOR_BUDGET_REASONING:-}"
+    -e "HARBOR_API_BUDGET_USD=$API_BUDGET_USD" -e "HARBOR_API_BUDGET_HEADROOM_USD=$API_BUDGET_HEADROOM_USD"
     -e "HARBOR_TOTAL_BUDGET_USD=$TOTAL_BUDGET_USD" -e "HARBOR_TOTAL_BUDGET_HEADROOM_USD=$TOTAL_BUDGET_HEADROOM_USD"
-    -e "HARBOR_GPU_HOURLY_RATE_USD=${GPU_HOURLY_RATE_USD:-2.50}"
+    -e "HARBOR_GPU_HOURLY_RATE_USD=$gpu_rate"
     -e "HARBOR_BUDGET_GPUS=${GPUS:-task}" -e "HARBOR_BUDGET_SECONDS=$research_seconds" -e "HARBOR_BUDGET_MODEL=$(budget_model)"
     -e "HARBOR_BUDGET_TRIAL=$name" -e "HARBOR_BUDGET_AUTH_MODE=$auth_mode")
 fi

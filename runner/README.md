@@ -50,9 +50,71 @@ Then `runner/selftest.sh`.
 
 ## Running
 
-### Cost-budget-constrained research (optional)
+### 80-run inference comparison
 
-The existing time-only setup is unchanged. For the recommended $200 experiment,
+Use [campaign.json](campaign.json) and [campaign.py](campaign.py) for one run
+per existing track and agent. Neon uses native Antigravity. Kimi, GLM and
+DeepSeek use Claude Code with Anthropic-compatible endpoints. The task trees,
+starting solutions, instructions and verifier protocols stay unchanged.
+
+First inspect the matrix without credentials, Docker or a GPU.
+
+```bash
+python3 runner/campaign.py plan > plan.json
+cp runner/campaign.json "$EVAL_ROOT/comparison.json"
+```
+
+Edit the copy before launch. Set a unique campaign name and one shared
+`inference_usd` (default 200, giving $4,000 per agent and $16,000 across 80 runs).
+Set `gpu_hourly_usd` separately (default 2.50 as a benchmark convention).
+For each Claude Code route enter the exact unprefixed model ID, trusted HTTPS
+`base_url`, approved pricing `edition`, `source` with observation date and
+rationale, and positive decimal strings `input` and `output` in USD per million
+tokens. All prompt tokens, including cache reads and writes, use the input rate.
+The endpoint must report disjoint token counts, output including reasoning once,
+and the exact model ID in streaming and result usage. Unpriced reroutes and
+inconsistent telemetry invalidate the run. Use a dedicated API key accepted
+by that route via `KIMI_API_KEY`, `GLM_API_KEY` or `DEEPSEEK_API_KEY` in the
+environment. Never put keys in URLs or the config. Use the normal agy auth above.
+
+Set each `reasoning` to `default` or a supported level (low, medium, high,
+xhigh, max). Neon uses the corresponding agy slug suffix. Confirm availability
+with the installed CLI and provider. The first run freezes all four profiles,
+the matrix and Git revision under `$EVAL_ROOT/campaigns/NAME/manifest.json`.
+Use a clean checkout and keep the same revision for scoring. For a small paid
+smoke test use a separate campaign name and a reduced budget.
+
+```bash
+cfg="$EVAL_ROOT/comparison.json"
+python3 runner/campaign.py plan --config "$cfg" > "$EVAL_ROOT/plan.json"
+python3 runner/campaign.py check --config "$cfg" --gpu 0
+# Select one exact name from the plan on an allocated Docker host.
+trial=frontier80-kimi-atomistic-materials
+python3 runner/campaign.py run --config "$cfg" --run "$trial" --gpu 0
+python3 runner/campaign.py status --config "$cfg"
+# On a host with the task's original verifier resources and shared paths
+python3 runner/campaign.py score --config "$cfg" --run "$trial"
+```
+
+`check` checks configured credentials by presence, binary paths, the local
+runner image, prepared env files and H100 identity. It makes no model calls.
+Add `--run NAME` to check one route and track. The launch unit is one trial
+per allocated GPU. The caller handles scheduling and exclusive device assignment.
+Existing trial names cannot restart with fresh spend. This Docker workflow does
+not submit Slurm jobs or checkpoint an interrupted allocation. Do not start a
+long run under a shorter allocation without cross-allocation recovery.
+
+Research uses one H100. `score` evaluates the archives independently and
+publishes the final package's reward, preserving full verifier resources
+(some tasks require eight GPUs). The research GPU clock excludes verification
+and setup. Only API spend drives the cutoff and budget validity. The inherited
+5% reserve signals a stop at $190 for a $200 ceiling. Telemetry can arrive
+late. Overruns are invalid and a strict invoice ceiling requires upstream
+enforcement. Test each real route at a small budget before the full comparison.
+
+### Other cost-budget modes
+
+The existing time-only setup is unchanged. For a combined-cost experiment,
 cap the sum of agent API-equivalent cost and allocated H100 rental time:
 
 ```bash
@@ -85,7 +147,7 @@ cache writes. Its budget mode disables child model agents and fast mode. Claude
 uses raw streaming usage and fixed Anthropic reference prices in both budget
 modes; the native result reconciles token counts only, not dollar estimates.
 Child model agents and fast mode are disabled in budgeted mode.
-Future hosted and local open-weight models use FrontierAI4S-defined token
+Campaign routes for hosted open-weight models use FrontierAI4S-defined token
 reference prices, informed by OpenRouter and frozen per benchmark edition,
 rather than a live provider quote or actual serving GPU rent. This policy
 does not yet add a local-model adapter. Interrupted
