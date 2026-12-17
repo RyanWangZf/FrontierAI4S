@@ -36,6 +36,34 @@ Four requests for one GPU each exhaust a four-node limit. On eight-GPU
 nodes, a 64-GPU experiment requires permission for at least eight nodes
 and a corresponding change to both caps. Always respect site limits.
 
+## Approve one scaling campaign
+
+Keep the default configuration unchanged. After obtaining site authorization,
+a trusted operator can open one run per shared root from a terminal.
+
+```bash
+runner/slurm.py start-campaign scale --max-gpus 64
+# Set RUN_ID to the unique id returned in the JSON response.
+runner/slurm.py status --campaign "$RUN_ID"
+runner/slurm.py submit trial train.sh --gpus 8 --campaign "$RUN_ID"
+runner/slurm.py end-campaign "$RUN_ID"
+```
+
+The node cap rounds the requested GPU limit up to whole nodes using
+gpus_per_node. Raising either default requires the operator to type the
+campaign name at the displayed prompt. Noninteractive requests to increase
+limits fail. This prompt prevents accidental increases. It cannot authenticate
+a human against a caller with shell access.
+
+Pass the returned ID to every worker in this run. All jobs still share
+the same ledger, including requests outside the campaign. Plain commands
+use the default caps. A second campaign cannot stack limits. The approval
+persists across worker restarts until explicitly ended. Call end-campaign
+from the campaign orchestrator's cleanup step, including on early termination.
+Closing prevents new requests with that ID and leaves existing jobs counted
+until they finish. Reopening the same name creates a new ID and requires
+fresh confirmation for higher limits.
+
 ## Use
 
 ```bash

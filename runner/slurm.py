@@ -15,7 +15,29 @@ def request(args, config):
     if not re.fullmatch(r"[\w.@-]+", host) or host.startswith("-"):
         raise ValueError("invalid SSH destination")
     data = {"action": args.action, "config": config}
-    if args.action != "status":
+    if args.action == "start-campaign":
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}", args.name):
+            raise ValueError("invalid campaign name")
+        size = config["gpus_per_node"]
+        if args.max_gpus < 1 or size < 1:
+            raise ValueError("expected positive GPU limits")
+        nodes = (args.max_gpus + size - 1) // size
+        if nodes > config["max_nodes"] or args.max_gpus > config["max_gpus"]:
+            prompt = (f"Approve {args.name} on {host} for this run only? "
+                      f"{args.max_gpus} GPUs / {nodes} nodes "
+                      f"(default {config['max_gpus']} GPUs / {config['max_nodes']} nodes). "
+                      "Type the campaign name to confirm: ")
+            if not sys.stdin.isatty():
+                raise ValueError("raising limits requires interactive operator confirmation: " + prompt)
+            print(prompt, file=sys.stderr, end="", flush=True)
+            if sys.stdin.readline().strip() != args.name:
+                raise ValueError("campaign not approved")
+        data.update(name=args.name, max_gpus=args.max_gpus, max_nodes=nodes)
+    elif args.campaign is not None:
+        if not args.campaign:
+            raise ValueError("expected campaign ID")
+        data["campaign"] = args.campaign
+    if args.action in ("plan", "submit"):
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}", args.experiment):
             raise ValueError("invalid experiment name")
         if not 1 <= args.minutes <= 240 or not 1 <= args.gpus <= config["gpus_per_node"]:
@@ -38,9 +60,14 @@ def main():
     default = Path(os.getenv("XDG_CONFIG_HOME", Path.home() / ".config")) / "frontierai4s/slurm.json"
     parser.add_argument("--config", type=Path, default=default)
     commands = parser.add_subparsers(dest="action", required=True)
-    commands.add_parser("status")
+    start = commands.add_parser("start-campaign")
+    start.add_argument("name")
+    start.add_argument("--max-gpus", type=int, required=True)
+    commands.add_parser("end-campaign").add_argument("campaign")
+    commands.add_parser("status").add_argument("--campaign")
     for command in ("plan", "submit"):
         sub = commands.add_parser(command)
+        sub.add_argument("--campaign")
         sub.add_argument("experiment")
         sub.add_argument("script", type=Path)
         sub.add_argument("--gpus", type=int, default=1)

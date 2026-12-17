@@ -90,7 +90,7 @@ def launch(root, req, name, command):
         (work / folder).mkdir()
         env[key] = str(work / folder)
     (work / "run.sh").write_bytes(base64.b64decode(req["script"]))
-    job = dict(name=name, id=None, state="SUBMITTING", gpus=req["gpus"],
+    job = dict(name=name, campaign=req.get("campaign"), id=None, state="SUBMITTING", gpus=req["gpus"],
                created=datetime.datetime.now().isoformat(timespec="seconds"),
                directory=str(work), command=command)
     save(work / "record.json", job)
@@ -114,6 +114,27 @@ def launch(root, req, name, command):
     return job
 
 
+def campaign_limits(root, req):
+    """One active run per shared ledger. Called under the admission lock."""
+    path = root / ".campaign.json"
+    current = json.loads(path.read_text()) if path.exists() else None
+    if req["action"] == "start-campaign":
+        if current:
+            raise ValueError(f"end the active campaign first: {current['id']}")
+        campaign = dict(id=req["name"] + "-" + uuid.uuid4().hex, max_nodes=req["max_nodes"],
+                        max_gpus=req["max_gpus"], started=datetime.datetime.now().isoformat())
+        save(path, campaign)
+        return campaign
+    if req.get("campaign"):
+        if not current or current["id"] != req["campaign"]:
+            raise ValueError("unknown or ended campaign")
+        if req["action"] == "end-campaign":
+            path.rename(root / (".ended-" + current["id"] + ".json"))
+            return {"ended": current["id"]}
+        req["config"].update(max_nodes=current["max_nodes"], max_gpus=current["max_gpus"])
+    return None
+
+
 def run(req):
     config = req["config"]
     for key in ("max_nodes", "max_gpus", "gpus_per_node"):
@@ -127,7 +148,11 @@ def run(req):
     os.chdir(root)
     with (root / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        result = campaign_limits(root, req)
+        if result is not None:
+            return result
         report = reconcile(root, config)
+        report["campaign"] = req.get("campaign")
         if req["action"] == "status":
             return report
         if report["nodes"] + 1 > config["max_nodes"] or report["gpus"] + req["gpus"] > config["max_gpus"]:

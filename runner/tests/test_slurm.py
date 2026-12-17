@@ -1,6 +1,7 @@
 """Exercise the host CLI and remote controller without SSH or a GPU."""
 import json
 import os
+import pty
 from pathlib import Path
 import subprocess
 import sys
@@ -45,10 +46,10 @@ bash run.sh
         path.write_text("#!/bin/sh\nset -eu\n" + code + "\n")
         path.chmod(0o700)
 
-    def start(self, *args):
+    def start(self, *args, stdin=subprocess.DEVNULL):
         self.path.write_text(json.dumps(self.config))
         return subprocess.Popen([sys.executable, str(CLI), "--config", str(self.path), *args],
-                                env=self.env, text=True, stdout=subprocess.PIPE,
+                                env=self.env, text=True, stdin=stdin, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE)
 
     def call(self, *args, code=0):
@@ -84,6 +85,42 @@ bash run.sh
         self.call("plan", "next", self.script, code=1)
         (self.base / "accounting").write_text(f'42|{job["name"]}|COMPLETED\n')
         self.assertEqual(self.call("plan", "next", self.script)["gpus"], 0)
+
+    def test_campaign_approval_is_scoped_to_one_run(self):
+        self.config.update(max_nodes=4, max_gpus=32)
+        args = ("start-campaign", "scale", "--max-gpus", "64")
+        self.call(*args, code=2)
+
+        def respond(answer, expected):
+            master, slave = pty.openpty()
+            try:
+                proc = self.start(*args, stdin=slave)
+                os.write(master, answer)
+                out, err = proc.communicate(timeout=10)
+                self.assertIn("64 GPUs / 8 nodes", err)
+                self.assertEqual(proc.returncode, expected, err)
+                return json.loads(out) if out else None
+            finally:
+                os.close(master)
+                os.close(slave)
+
+        respond(b"no\n", 2)
+        self.assertFalse((self.root / ".campaign.json").exists())
+        run = respond(b"scale\n", 0)["id"]
+        self.assertEqual(self.call("status")["max_nodes"], 4)
+        self.call("start-campaign", "other", "--max-gpus", "8", code=1)
+        self.call("plan", "job", self.script, "--campaign", "scale", code=1)
+        for _ in range(2):
+            plan = self.call("plan", "job", self.script, "--campaign", run)
+            self.assertEqual((plan["max_gpus"], plan["max_nodes"]), (64, 8))
+        job = self.call("submit", "job", self.script, "--campaign", run)
+        self.assertEqual(job["campaign"], run)
+        self.call("end-campaign", "other", code=1)
+        self.call("end-campaign", run)
+        self.call("plan", "job", self.script, "--campaign", run, code=1)
+        status = self.call("status")
+        self.assertEqual((status["max_gpus"], status["nodes"]), (32, 1))
+        self.assertNotEqual(respond(b"scale\n", 0)["id"], run)
 
     def test_scaling_limits(self):
         self.root.mkdir()
