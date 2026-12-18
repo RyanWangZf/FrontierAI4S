@@ -14,7 +14,6 @@ from unittest.mock import patch
 RUNNER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RUNNER))
 import compute
-from slurm_resources import allocation
 
 TASKS = RUNNER.parent / "tasks"
 from harbor_ext import budget
@@ -63,20 +62,8 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual((report["gpu_hours"], report["gpu_cost_usd"]), (4, 5))
             self.assertEqual(report["remaining_usd"], 200)
 
-    def test_slurm_allocation(self):
-        with patch.dict(os.environ, {"SLURM_JOB_ID": "123"}, clear=True), patch.object(
-                subprocess, "check_output", return_value="ReqTRES=cpu=1,mem=2010G AllocTRES=cpu=16,mem=250000M,node=1") as query:
-            self.assertEqual(allocation(), dict(cpus=16, memory_mb=250000))
-            query.return_value = "AllocTRES=cpu=8,mem=64G"
-            self.assertEqual(allocation(), dict(cpus=8, memory_mb=65536))
-            query.side_effect = FileNotFoundError()
-            self.assertEqual(allocation(), dict(cpus=None, memory_mb=None))
-            os.environ.update(SLURM_CPUS_ON_NODE="8", SLURM_MEM_PER_CPU="2048")
-            self.assertEqual(allocation(), dict(cpus=8, memory_mb=16384))
-
     def test_invalid(self):
-        for key, val in (("recommended_cpus", False), ("recommended_memory_mb", 0),
-                         ("gpus", True), ("gpus", 0), ("gpus", 1.5), ("gpu_type", "A100;"),
+        for key, val in (("gpus", True), ("gpus", 0), ("gpus", 1.5), ("gpu_type", "A100;"),
                          ("gpu_hourly_usd", "-1")):
             cfg = dict(self.cfg, compute=dict(self.cfg["compute"], **{key: val}))
             with self.assertRaises((ValueError, budget.AccountingError)):

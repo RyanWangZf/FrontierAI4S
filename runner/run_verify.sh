@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A copy agent publishes PACKAGE_DIR, then Harbor runs the separate verifier.
-# Use the GPU profile and Slurm allocation when present, keeping the task timeout.
+# Use the selected GPU profile and the task timeout.
 # Serialized with a lock so full-resource verifications never overlap.
 #   run_verify.sh NAME TASK PACKAGE_DIR
 set -euo pipefail

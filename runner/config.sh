@@ -75,13 +75,6 @@ export SEALED_DIR
 runner_mounts() {
   local d
   echo -n "-v /var/run/docker.sock:/var/run/docker.sock"
-  if [ -n "${SLURM_JOB_ID:-}" ]; then
-    local cpus=${FRONTIER_SLURM_CPUS:-} memory=${FRONTIER_SLURM_MEMORY_MB:-}
-    if [ -z "$cpus" ] || [ -z "$memory" ]; then
-      read -r cpus memory < <(python3 "$HARNESS_DIR/slurm_resources.py")
-    fi
-    printf ' -e HARBOR_SLURM_CPUS=%d -e HARBOR_SLURM_MEMORY_MB=%d' "$cpus" "$memory"
-  fi
   [ -z "${TORCH_CUDA_INDEX:-}" ] || echo -n " -e TORCH_CUDA_INDEX"
   for d in "$HARNESS_DIR" "$EVAL_ROOT" "$TASKS_DIR" $MOUNT_ROOTS; do echo -n " -v $d:$d"; done
 }

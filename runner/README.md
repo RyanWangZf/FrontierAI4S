@@ -17,9 +17,6 @@ task's own verifier.
 | `Dockerfile.runner`, `Dockerfile.prepare` | the Harbor runner image and the data-preparation image |
 | `harbor_ext/` | Harbor extensions: GPU-aware Docker environment, the continuing Codex, Claude Code and Antigravity agents, the copy agent |
 
-For Slurm clusters without Docker, see the [Pyxis research backend and offline-model
-smoke](campaign/PYXIS.md). Official scoring still uses the independent verifier.
-
 ## Docker setup
 
 1. **Docker.** Install Docker with the NVIDIA container toolkit. The scripts call `sudo -n docker`; override with `DOCKER=docker`.
@@ -98,7 +95,7 @@ smoke test use a separate campaign name and a reduced budget.
 cfg="$EVAL_ROOT/comparison.json"
 python3 runner/campaign.py plan --config "$cfg" > "$EVAL_ROOT/plan.json"
 python3 runner/campaign.py check --config "$cfg" --gpu 0
-# Select one exact name from the plan on an allocated Docker host.
+# Select one exact name from the plan on the local Docker host.
 trial=frontier80-kimi-atomistic-materials
 python3 runner/campaign.py run --config "$cfg" --run "$trial" --gpu 0
 python3 runner/campaign.py status --config "$cfg"
@@ -110,9 +107,7 @@ python3 runner/campaign.py score --config "$cfg" --run "$trial"
 runner image, prepared env files and selected GPU identities. It makes no model calls.
 Add `--run NAME` to check one route and track. The launch unit is one trial
 per allocated GPU. The caller handles scheduling and exclusive device assignment.
-Existing trial names cannot restart with fresh spend. For four-hour Slurm
-allocations use [the segmented campaign controller](campaign/SLURM.md)
-from the first allocation. A standalone trial cannot be converted mid-run.
+Existing trial names cannot restart with fresh spend.
 
 Research and scoring default to one H100 each. `score` evaluates the archives
 independently and publishes the final package's reward. The research GPU clock excludes verification
@@ -189,7 +184,7 @@ AGENT_KIND=claude-code HOURS=48 runner/run.sh single-cell-perturbation-predictio
 
 - **Resources.** All research and verifier environments default to one H100. The shell
   entry points accept `GPUS`, `GPU_TYPE` and `GPU_IDS`. Set `VERIFY_GPU_IDS` to select
-  different devices for scoring. Slurm supplies CPU and memory when allocated. Local defaults come from the task.
+  different devices for scoring. CPU and memory defaults come from the task.
   The runner applies explicit GPU IDs to GPU-enabled sidecars too. Use Docker Compose
   with support for `!override` and `!reset`. Each parallel run needs its own devices.
   - Verifications take a lock and run one at a time. Point `VERIFY_GPU_IDS` at GPUs that no session is using,

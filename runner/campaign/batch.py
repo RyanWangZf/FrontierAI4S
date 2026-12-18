@@ -1,6 +1,5 @@
-"""Build a research queue and dispatch independent, restartable Slurm chains."""
+"""Plan a comparison and run trials sequentially on a local Docker GPU host."""
 import argparse
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import csv
 from decimal import Decimal
 import fcntl
@@ -8,10 +7,9 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tomllib
 
-from . import core, slurm
+from . import core
 from harbor_ext import budget
 
 FIRST_TRACK = "surface-code-decoding"
@@ -40,7 +38,7 @@ def queue(config, batch):
         if batch in ("all", group):
             result.append(dict(index=index, batch=group, **row, **resources[row["task"]],
                                verifier_gpus=row["gpus"], verifier_gpu_type=row["gpu_type"],
-                               allocation_minutes=240, drain_minutes=15, scoring="deferred"))
+                               scoring="deferred"))
     return result
 
 
@@ -56,7 +54,6 @@ def write_plan(rows, folder):
     # The planning files contain no credentials and do not freeze a live campaign.
     fields = ("index", "batch", "name", "agent", "harness", "model", "reasoning", "task",
               "task_version", "gpus", "gpu_type", "inference_usd", "gpu_hourly_usd",
-              "recommended_cpus", "recommended_memory_mb", "allocation_minutes", "drain_minutes",
               "verifier_gpus", "verifier_gpu_type", "verifier_timeout_seconds", "scoring")
     with (folder / "runs.tsv").open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore", delimiter="\t")
@@ -67,8 +64,8 @@ def write_plan(rows, folder):
         f.write("\n")
 
 
-def blockers(rows, root, site=None):
-    """Read only metadata. Docker and device checks belong on the compute node."""
+def blockers(rows, root):
+    """Check configuration and data paths without requiring a GPU or Docker."""
     errors = []
     for agent in core.AGENTS:
         row = next(r for r in rows if r["agent"] == agent)
@@ -86,77 +83,41 @@ def blockers(rows, root, site=None):
     else:
         envs = Path(os.environ.get("ENVS_DIR") or root / "envs")
         for task in sorted({r["task"] for r in rows}):
-            if site and site.get("backend", "docker") != "docker":
-                try:
-                    slurm.pyxis.settings(site, task, slurm.shared)
-                except (KeyError, ValueError, OSError, TypeError) as exc:
-                    errors.append(f"{task} Pyxis configuration: {exc}")
-                continue
             path = envs / (task + ".env")
             if not path.is_file() or not os.access(path, os.R_OK):
                 errors.append(f"missing readable {path}")
     return errors
 
 
-def dispatch(rows, parallel, run):
-    """Do not enqueue further trials after a failure. Let active chains finish."""
-    pending = iter(rows)
-    with ThreadPoolExecutor(max_workers=parallel) as pool:
-        active = set()
-        while True:
-            while len(active) < parallel:
-                row = next(pending, None)
-                if row is None:
-                    break
-                active.add(pool.submit(run, row))
-            if not active:
-                return
-            done, active = wait(active, return_when=FIRST_COMPLETED)
-            for future in done:
-                future.result()
-
-
 def launch(args, config, rows):
-    if os.environ.get("SLURM_JOB_ID"):
-        raise ValueError("launch the controller outside an allocation")
-    if not args.site:
-        raise ValueError("provide --site with an existing shared job registry")
-    root = slurm.shared(args.root)
-    slurm.shared(core.HERE)
-    site = slurm.read(args.site)
-    if not slurm.shared(site["root"]).is_dir():
-        raise ValueError("missing shared job registry")
-    os.umask(0o077)
+    root = args.root
     folder = root / "campaigns" / config["name"]
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / "dispatch.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        core.freeze(root, config, core.plan(config))
-        resume, fresh = [], []
+        pending = []
         for row in rows:
             out = root / "results" / row["name"]
-            if out.exists():
-                chain = slurm.read(out / "slurm/chain.json")
-                if chain["config"] != config or chain["registry"] != str(slurm.shared(site["root"])):
-                    raise ValueError(f"existing run has different settings {row['name']}")
-                if chain["finished"]:
-                    report = slurm.read(out / "budget.json")
-                    if report["trial"] != row["name"] or report["budget_valid"] is not True:
-                        raise ValueError(f"invalid completed run {row['name']}")
-                    continue
-                resume.append(row)
-            else:
-                fresh.append(row)
-
-        def follow(row):
-            # Each controller owns a process, cwd and per-trial lock. The shared
-            # scheduler lock serializes queue inspection and admission across all.
-            print("Following", row["name"], flush=True)
-            subprocess.run([sys.executable, core.HERE / "slurm_campaign.py", "follow",
-                            "--root", root, "--run", row["name"], "--site", args.site.resolve(),
-                            "--config", args.config.resolve()], check=True)
-
-        dispatch(resume + fresh, args.parallel, follow)
+            if not out.exists():
+                pending.append(row)
+                continue
+            ledger = out / "budget.json"
+            report = json.loads(ledger.read_text()) if ledger.is_file() else {}
+            if (report.get("trial") != row["name"] or report.get("budget_valid") is not True
+                    or not (folder / "manifest.json").exists()
+                    or len(core.picks(out / "submissions", "final", 1)) != 1):
+                raise ValueError(f"inspect incomplete or untracked trial {row['name']} before relaunch")
+        if not pending:
+            core.freeze(root, config, core.plan(config), create=False)
+            return
+        core.check_gpu(args.gpu, pending[0]["gpu_type"], pending[0]["gpus"])
+        # Check every selected provider before spending on the first one.
+        for row in {r["agent"]: r for r in pending}.values():
+            core.preflight(row, root, args.gpu)
+        core.freeze(root, config, core.plan(config))
+        for row in pending:
+            print("Running", row["name"], flush=True)
+            core.run_trial(row, core.environment(row, root, args.gpu))
 
 
 def main():
@@ -166,20 +127,19 @@ def main():
     parser.add_argument("--batch", choices=BATCHES)
     parser.add_argument("--root", type=Path, default=os.environ.get("EVAL_ROOT") or None)
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--site", type=Path)
-    parser.add_argument("--parallel", type=int, choices=range(1, 5), default=1)
+    parser.add_argument("--gpu", default=os.getenv("GPU_IDS") or "0", help="local physical GPU indices")
     parser.add_argument("--submit", action="store_true")
     args = parser.parse_args()
     if args.submit and args.action != "launch":
         parser.error("--submit only applies to launch")
     if args.action == "launch" and not args.batch:
         parser.error("select --batch first, remaining or all")
-    config = slurm.read(args.config)
+    config = json.loads(args.config.read_text())
     rows = queue(config, args.batch or "all")
-    errors = blockers(rows, args.root, slurm.read(args.site) if args.site else None)
+    errors = blockers(rows, args.root)
     if args.output:
         write_plan(rows, args.output)
-    print(json.dumps(dict(**summary(rows), blockers=errors, parallel=args.parallel,
+    print(json.dumps(dict(**summary(rows), blockers=errors, gpu=args.gpu,
                           submit=args.submit and not errors), indent=2), flush=True)
     if args.action == "prepare":
         return

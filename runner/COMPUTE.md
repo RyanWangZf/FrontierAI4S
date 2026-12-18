@@ -1,14 +1,7 @@
 # Compute profiles
 
 All 20 tasks default to one H100 for research and for independent scoring.
-Storage, timeouts, task inputs and scoring rules stay task-specific.
-
-The optional `compute.recommended_cpus` and `compute.recommended_memory_mb`
-describe a whole run. The single-H100 campaign suggests 16 CPUs and 250000 MiB
-(about 244 GiB), matching the observed batch partition defaults. Edit or omit
-either value when preparing a profile. Neither changes scheduling or eligibility.
-Slurm supplies the actual CPU and memory values for research and scoring.
-Outside Slurm, Harbor still uses the task defaults or explicit local overrides.
+CPU, memory, storage, timeouts, task inputs and scoring rules stay task-specific.
 Compare results within a hardware profile and report the model and count used.
 Single-GPU scoring can take longer than earlier multi-GPU runs.
 

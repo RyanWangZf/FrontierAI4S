@@ -6,7 +6,7 @@ import sys
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from campaign import core, slurm
+from campaign import core
 from harbor_ext.budget import AccountingError
 
 
@@ -16,8 +16,6 @@ def cli():
         if action in ("prepare", "preflight", "launch"):
             from campaign import batch
             batch.main()
-        elif action in ("follow", "smoke"):
-            slurm.main()
         else:
             core.main()
     except (OSError, ValueError, TypeError, KeyError, AccountingError, subprocess.CalledProcessError) as exc:

@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 RUNNER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RUNNER))
-from campaign import batch, slurm
+from campaign import batch
 
 
 class BatchTests(unittest.TestCase):
@@ -20,7 +20,7 @@ class BatchTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.config = slurm.read(RUNNER / "campaign/campaign.json")
+        self.config = json.loads((RUNNER / "campaign/campaign.json").read_text())
         self.first = batch.queue(self.config, "first")
 
     def test_partition(self):
@@ -29,8 +29,6 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(rows, self.first + remaining)
         self.assertEqual(len({r["name"] for r in rows}), 80)
         self.assertEqual(len(remaining), 76)
-        self.assertEqual({(r["recommended_cpus"], r["recommended_memory_mb"])
-                          for r in rows}, {(16, 250000)})
         self.assertTrue(all(r["gpus"] == 1 and r["gpu_type"] == "H100" for r in rows))
         self.assertEqual(batch.summary(rows)["total_inference_usd"], "16000")
         self.assertEqual(batch.summary(self.first)["total_inference_usd"], "800")
@@ -57,7 +55,7 @@ class BatchTests(unittest.TestCase):
         self.assertFalse(json.loads(result.stdout)["submit"])
         with (self.root / "runs.tsv").open() as f:
             self.assertEqual(len(list(csv.DictReader(f, delimiter="\t"))), 80)
-        self.assertEqual(slurm.read(self.root / "plan.json")["runs"][:4], self.first)
+        self.assertEqual(json.loads((self.root / "plan.json").read_text())["runs"][:4], self.first)
         self.assertFalse((self.root / "results").exists())
 
     def test_preflight_and_dry_run(self):
@@ -71,33 +69,43 @@ class BatchTests(unittest.TestCase):
                 batch.main()
                 start.assert_not_called()
 
+    def launch(self, execute):
+        args = SimpleNamespace(root=self.root, gpu="3")
+        with patch.object(batch.core, "check_gpu") as gpu, patch.object(batch.core, "preflight"), \
+             patch.object(batch.core, "environment", return_value={"GPU_IDS": "3"}), \
+             patch.object(subprocess, "run", side_effect=execute), \
+             patch.object(subprocess, "check_output", return_value="revision"):
+            batch.launch(args, self.config, self.first)
+            gpu.assert_called_once_with("3", "H100", 1)
+
     def test_failure_stops_queue(self):
         attempted = []
-        def run(row):
-            attempted.append(row)
-            raise ValueError("stop")
-        with self.assertRaises(ValueError):
-            batch.dispatch(self.first, 1, run)
-        self.assertEqual(attempted, self.first[:1])
+        def fail(cmd, **kwargs):
+            attempted.append(cmd)
+            raise subprocess.CalledProcessError(1, cmd)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.launch(fail)
+        self.assertEqual(attempted, [[RUNNER / "run.sh", self.first[0]["task"], self.first[0]["name"]]])
 
-    def test_skip_finished_and_resume_before_new(self):
-        site = self.root / "site.json"
-        registry = self.root / "registry"
-        registry.mkdir()
-        site.write_text(json.dumps(dict(root=str(registry))))
-        args = SimpleNamespace(site=site, root=self.root, config=self.root / "config.json", parallel=1)
-        for i in (1, 3):
-            name = self.first[i]["name"]
-            out = self.root / "results" / name
-            (out / "slurm").mkdir(parents=True)
-            (out / "slurm/chain.json").write_text(json.dumps(dict(
-                config=self.config, registry=str(registry), finished=i == 1)))
-            (out / "budget.json").write_text(json.dumps(dict(trial=name, budget_valid=True)))
-        commands = []
-        mask = os.umask(0o077)
-        self.addCleanup(os.umask, mask)
-        with patch.object(slurm, "shared", side_effect=Path), patch.object(batch.core, "freeze"), \
-             patch.object(subprocess, "run", side_effect=lambda cmd, **kw: commands.append(cmd)):
-            batch.launch(args, self.config, self.first)
-        self.assertEqual([cmd[cmd.index("--run")+1] for cmd in commands],
-                         [self.first[i]["name"] for i in (3, 0, 2)])
+    def test_skip_only_complete_trials(self):
+        batch.core.freeze(self.root, self.config, batch.core.plan(self.config))
+        name = self.first[0]["name"]
+        out = self.root / "results" / name
+        entry = out / "submissions" / "000001"
+        entry.mkdir(parents=True)
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            self.launch(self.fail)
+        (out / "budget.json").write_text(json.dumps(dict(trial=name, budget_valid=True)))
+        (entry / "metadata.json").write_text(json.dumps(dict(kind="final")))
+        calls = []
+        def execute(cmd, env, check):
+            self.assertTrue(check)
+            self.assertEqual(env["GPU_IDS"], "3")
+            calls.append(cmd)
+        with patch.object(batch.core, "freeze"):
+            self.launch(execute)
+        self.assertEqual(calls, [[RUNNER / "run.sh", r["task"], r["name"]] for r in self.first[1:]])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -143,9 +143,13 @@ def score(row, root, policy="all", gpu=None):
     subprocess.run([sys.executable, HERE / "harbor_ext/budget.py", "check", out / "budget.json"], check=True)
 
 
+def run_trial(row, env):
+    subprocess.run([HERE / "run.sh", row["task"], row["name"]], env=env, check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
-        "Batch commands: prepare, preflight, launch. Slurm command: follow. "
+        "Batch commands: prepare, preflight, launch. "
         "Use python3 runner/campaign prepare --help for batch options."))
     parser.add_argument("action", choices=("plan", "check", "run", "score", "status"))
     parser.add_argument("--config", type=Path, default=HERE / "campaign/campaign.json")
@@ -169,28 +173,14 @@ def main():
         for row in selected:
             out = root / "results" / row["name"]
             ledger = out / "budget.json"
-            chain = out / "slurm/chain.json"
-            job = {}
-            if chain.exists():
-                chain_data = json.loads(chain.read_text())
-                jobs = chain_data["jobs"]
-                if jobs:
-                    job = jobs[-1]
-                    folder = "results" if chain_data.get("pyxis") else "trials"
-                    active = root / folder / f"{row['name']}-seg{len(jobs):04d}" / "agent/budget.json"
-                    if not job.get("done") and active.exists():
-                        ledger = active
             if not ledger.exists():
                 ledger = root / "trials" / row["name"] / "agent" / "budget.json"
             data = json.loads(ledger.read_text()) if ledger.exists() else {}
             print(json.dumps(dict(name=row["name"], started=out.exists(), gpu_type=row["gpu_type"], gpus=row["gpus"],
                                   scored=(out / "reward.json").is_file(),
-                                  segment=job.get("number"), slurm_job_id=job.get("id"),
                                   **{k: data.get(k) for k in ("budget_valid", "stop_reason", "api_cost_usd",
                                                               "gpu_hours", "gpu_cost_usd")})))
         return
-    for agent in AGENTS:
-        validate(next(r for r in rows if r["agent"] == agent))
     if args.action == "score":
         freeze(root, config, rows, create=False)
         score(selected[0], root, args.policy, args.gpu)
@@ -201,6 +191,6 @@ def main():
         env = preflight(row, root, args.gpu)
         if args.action == "run":
             freeze(root, config, rows)
-            subprocess.run([HERE / "run.sh", row["task"], row["name"]], env=env, check=True)
+            run_trial(row, env)
     if args.action == "check":
         print(f"Checked {len(selected)} runs offline")

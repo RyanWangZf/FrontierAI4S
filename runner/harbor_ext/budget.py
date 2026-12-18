@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import argparse
 import ctypes
-import hashlib
-import shutil
 from decimal import Decimal, InvalidOperation
 import json
 import os
@@ -218,12 +216,6 @@ async def wrap(environment, kind, first, resume, output):
         "trial": os.environ["HARBOR_BUDGET_TRIAL"],
         "auth_mode": os.environ["HARBOR_BUDGET_AUTH_MODE"],
     }
-    segment = os.environ.get("FRONTIER_SEGMENT")
-    if segment:
-        config["segment"] = json.loads(segment)
-        previous = os.environ.get("FRONTIER_PREVIOUS")
-        if previous:
-            await environment.upload_file(Path(previous), "/tmp/frontier-previous.json")
     return "python3 " + shlex.quote(REMOTE) + " supervise " + shlex.quote(json.dumps(config))
 
 
@@ -303,7 +295,6 @@ class Ledger:
         self.gpu_rate = decimal(cfg["gpu_rate"], "GPU_HOURLY_RATE_USD") if self.budget_kind == "total" or cfg.get("gpu_rate") else ZERO
         self.cost = ZERO  # confirmed API subtotal
         self.provisional = ZERO  # live Claude estimate since last result
-        self.prior_seconds = 0
         self.start = time.monotonic()
         self.end = None
         self.last_checkpoint = self.start
@@ -318,12 +309,10 @@ class Ledger:
         self.inflight_usage_unreconciled = False
         self.detail = None
         self.events.touch(exist_ok=False)
-        # A new segment has no independent zero-balance window.
-        if not cfg.get("segment") or cfg["segment"]["number"] == 1:
-            self.write()
+        self.write()
 
     def elapsed(self):
-        return self.prior_seconds + (time.monotonic() if self.end is None else self.end) - self.start
+        return (time.monotonic() if self.end is None else self.end) - self.start
 
     def gpu_cost(self, elapsed=None):
         return Decimal(str(self.elapsed() if elapsed is None else elapsed)) * self.gpu_count * self.gpu_rate / 3600
@@ -384,8 +373,6 @@ class Ledger:
             "reasoning": self.cfg.get("reasoning"),
             "budget_spend_usd": float(spend),
             "schema_version": 1,
-            "segment": self.cfg.get("segment"),
-            "api_cost_decimal": str(api),
             "trial": self.cfg["trial"],
             "agent_kind": kind,
             "model": self.cfg["model"],
@@ -574,10 +561,6 @@ class ClaudeMeter:
 
     def poll(self, final=False):
         for obj in self.tail.read(final=final, strict=False):
-            if self.ledger.cfg.get("segment") and obj.get("session_id"):
-                if self.session not in (None, obj["session_id"]):
-                    raise AccountingError("Claude session changed across segments")
-                self.session = obj["session_id"]
             if self.live and obj.get("type") == "stream_event":
                 self.stream_event(obj)
                 continue
@@ -930,131 +913,12 @@ def check_cli(kind, *, total=False):
     return match.group(0)
 
 
-def digest(path):
-    h = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            h.update(block)
-    return h.hexdigest()
-
-
-class Continuation:
-    """One immutable handoff per clean Slurm boundary. No CLI auth directories."""
-    def __init__(self, ledger, meter, shared=Path("/run/frontier-session"),
-                 previous=Path("/tmp/frontier-previous.json")):
-        self.ledger, self.meter = ledger, meter
-        self.segment = ledger.cfg["segment"]
-        self.number = self.segment["number"]
-        self.deadline = self.segment["stop_epoch"]
-        self.drain = self.deadline - 300
-        self.shared = shared
-        self.quick = 0
-        self.claude = isinstance(meter, ClaudeMeter)
-        if not (self.claude or isinstance(meter, AgyMeter)) or ledger.budget_kind != "api":
-            raise AccountingError("segmentation requires a campaign harness and API budget")
-        self.identity = {k: ledger.cfg.get(k) for k in (
-            "trial", "model", "kind", "reasoning", "budget", "headroom", "profile",
-            "gpu_rate", "gpus", "gpu_type", "auth_mode", "budget_kind")}
-        self.identity["version"] = ledger.version
-        self.home = (Path(os.environ["CLAUDE_CONFIG_DIR"]) if self.claude else
-                     Path.home() / ".gemini/antigravity-cli")
-        if self.number > 1:
-            if digest(previous) != self.segment["previous_sha256"]:
-                raise AccountingError("checkpoint digest mismatch")
-            self.restore(json.loads(previous.read_text()))
-        elif self.number != 1 or self.segment.get("previous_sha256"):
-            raise AccountingError("invalid first segment")
-
-    def paths(self, base, sid):
-        if not isinstance(sid, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", sid):
-            raise AccountingError("missing native session identity")
-        if self.claude:
-            files = list((base / "projects").glob("*/" + sid + ".jsonl"))
-            if len(files) != 1:
-                raise AccountingError("expected one Claude project transcript")
-            primary = files[0]
-            extra = primary.parent / sid
-        else:
-            primary = base / "conversations" / (sid + ".db")
-            files = [primary] + list(primary.parent.glob(primary.name + "-*"))
-            extra = base / "brain" / sid
-        if not primary.is_file() or not primary.stat().st_size:
-            raise AccountingError("missing native session file")
-        files.extend(p for p in extra.rglob("*") if p.is_file())
-        for path in files:
-            if path.is_symlink() or path.resolve() != base.resolve() / path.relative_to(base):
-                raise AccountingError("unexpected link in session checkpoint")
-        return {str(p.relative_to(base)): digest(p) for p in files}
-
-    @staticmethod
-    def copy(files, src, dst):
-        for name in files:
-            path = dst / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(src / name, path)
-
-    def save(self, quick):
-        ledger, meter = self.ledger, self.meter
-        sid = meter.session if self.claude else meter.thread
-        files = self.paths(self.home, sid)
-        dst = self.shared / str(self.number)
-        dst.mkdir()
-        self.copy(files, self.home, dst)
-        if self.paths(dst, sid) != files:
-            raise AccountingError("incomplete native session copy")
-        usage = (dict(completed=meter.completed_usage, ids=sorted(meter.message_ids))
-                 if self.claude else dict(steps=meter.steps, total=meter.total))
-        state = dict(identity=self.identity, number=self.number, job=self.segment["job"],
-                     session=sid, files=files, usage=usage, turn=ledger.turn, quick=quick,
-                     cost=str(ledger.cost + ledger.provisional), elapsed=ledger.elapsed(),
-                     epoch=ledger.epoch, uncertain=ledger.interrupted,
-                     reconciled=ledger.native_reconciled)
-        path = ledger.directory / "continuation.json"
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(state, sort_keys=True))
-        tmp.replace(path)
-
-    def restore(self, state):
-        ledger, meter = self.ledger, self.meter
-        if state["identity"] != self.identity or state["number"] != self.number - 1:
-            raise AccountingError("wrong segment, model, CLI or budget")
-        sid = state["session"]
-        src = self.shared / str(self.number - 1)
-        files = self.paths(src, sid)
-        if files != state["files"]:
-            raise AccountingError("native session checkpoint changed")
-        self.copy(files, src, self.home)
-        if self.paths(self.home, sid) != files:
-            raise AccountingError("session restore failed")
-        ledger.cost = decimal(state["cost"], "carried spend", allow_zero=True)
-        ledger.prior_seconds = float(decimal(state["elapsed"], "elapsed", allow_zero=True))
-        ledger.turn, ledger.epoch, self.quick = state["turn"], state["epoch"], state["quick"]
-        if ledger.turn < 1 or ledger.cost >= ledger.threshold:
-            raise AccountingError("checkpoint has no resumable budget")
-        ledger.interrupted = state["uncertain"]
-        ledger.native_reconciled = state["reconciled"]
-        usage = state["usage"]
-        if self.claude:
-            meter.session = sid
-            meter.message_ids = set(usage["ids"])
-            meter.completed_usage = {k: tuple(v) for k, v in usage["completed"].items()}
-            if "--continue " not in ledger.cfg["resume"]:
-                raise AccountingError("missing Claude continuation command")
-            ledger.cfg["resume"] = ledger.cfg["resume"].replace("--continue ", "--resume " + sid + " ", 1)
-        else:
-            meter.thread = sid
-            meter.steps = {int(k): v for k, v in usage["steps"].items()}
-            meter.total = usage["total"]
-        ledger.log_event(provider="runner", event="segment_resume", previous_job=state["job"])
-
-
-def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3, drain_at=None):
+def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
     directory = Path(cfg["output"]).parent
     ledger = Ledger(cfg, directory)
     proc = None
     meter = None
     quick = 0
-    continuation = None
     reason = "agent_exit"
     complete = False
 
@@ -1073,8 +937,7 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3, drain_
     try:
         enable_subreaper()
         ledger.version = check_cli(cfg["kind"], total=ledger.budget_kind == "total")
-        if not cfg.get("segment"):
-            ledger.write()
+        ledger.write()
         if cfg["kind"] == "claude-code":
             meter = ClaudeMeter(ledger, cfg["output"])
         elif cfg["kind"] == "antigravity":
@@ -1089,13 +952,6 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3, drain_
             raise AccountingError("existing agent output in new budget trial")
         if isinstance(meter, CodexMeter) and list(meter.root.rglob("rollout-*.jsonl")):
             raise AccountingError("pre-existing Codex session in new budget trial")
-        if cfg.get("segment"):
-            continuation = Continuation(ledger, meter)
-            if drain_at is not None and cfg["auth_mode"] == "mock":
-                continuation.drain = drain_at
-            quick = continuation.quick
-            if time.time() >= continuation.drain:
-                raise AccountingError("insufficient allocation time after setup")
         deadline = ledger.start + int(cfg["seconds"]) if cfg.get("seconds") else None
         while True:
             if ledger.budget_spend() >= ledger.threshold:
@@ -1103,9 +959,6 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3, drain_
                 break
             if deadline is not None and time.monotonic() >= deadline:
                 reason, complete = "time_limit", ledger.turn > 0
-                break
-            if continuation and time.time() >= continuation.drain:
-                reason, complete = "segment_end", True
                 break
             ledger.turn += 1
             ledger.write()
@@ -1130,16 +983,6 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3, drain_
                 if deadline is not None and time.monotonic() >= deadline:
                     cutoff = "time_limit"
                     break
-                # During drain, prefer a boundary between completed model requests.
-                if continuation and time.time() >= continuation.drain:
-                    if ((isinstance(meter, ClaudeMeter) and meter.session and meter.stream is None
-                         and meter.stream_completed) or
-                            (isinstance(meter, AgyMeter) and any(meter.invocation.values()))):
-                        cutoff = "segment_end"
-                        break
-                if continuation and time.time() >= continuation.deadline:
-                    cutoff = "segment_end"
-                    break
                 # The tee stream and Codex session file must attach before
                 # accepting an indefinitely running model invocation.
                 if time.monotonic()-started > 60:
@@ -1152,7 +995,7 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3, drain_
                 time.sleep(poll_interval)
             if cutoff:
                 reason = cutoff
-                ledger.interrupted |= proc.poll() is None
+                ledger.interrupted = proc.poll() is None
                 stop_children(proc)
             rc = proc.wait()
             if isinstance(meter, ClaudeMeter):
@@ -1191,11 +1034,6 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3, drain_
             ledger.inflight_usage_unreconciled = True
             accounting_failure(ledger.detail or "Claude request was interrupted before final usage")
         ledger.end = time.monotonic()
-        if reason == "segment_end" and complete:
-            try:
-                continuation.save(quick)
-            except (AccountingError, OSError, ValueError, TypeError, KeyError) as exc:
-                accounting_failure(str(exc))
         ledger.reason, ledger.complete = reason, complete
         if ledger.gpu_rate:
             ledger.log_event(provider="runner", event="research_end", stop_reason=reason,

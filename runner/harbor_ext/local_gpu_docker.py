@@ -28,14 +28,6 @@ from harbor_ext.gpu_overlay import gpu_overlay
 
 
 class LocalGpuDockerEnvironment(DockerEnvironment):
-    def _resource_value(self, resource):
-        # Harbor 0.23 uses this for both Compose interpolation and limits.
-        # Missing allocation data must not reinstate legacy task limits.
-        key = {"cpu": "HARBOR_SLURM_CPUS", "memory": "HARBOR_SLURM_MEMORY_MB"}[resource]
-        if key in os.environ:
-            return int(os.environ[key]) or None
-        return super()._resource_value(resource)
-
     @property
     def _gpu_count(self):
         count = int(os.environ.get("HARBOR_GPU_COUNT") or self._effective_gpus)
@@ -104,19 +96,6 @@ class LocalGpuDockerEnvironment(DockerEnvironment):
                 {"type": "bind", "source": str(client), "target": "/opt/frontier-submission.py",
                  "read_only": True, "bind": {"create_host_path": False}},
             ]}}}))
-            paths.append(path)
-        state = os.environ.get("FRONTIER_STATE_DIR")
-        if state and not self._is_verifier:
-            # A Docker volume seeds the empty bind directory from the task image
-            # on first use. Subsequent nodes see the same nonempty Lustre tree.
-            path = Path(self._gpu_overlay_dir.name) / "docker-compose-continuation.json"
-            workspace = {"driver": "local", "driver_opts": {
-                "type": "none", "o": "bind", "device": str(Path(state) / "workspace")}}
-            mounts = [{"type": "volume", "source": "frontier_workspace", "target": "/workspace"},
-                      {"type": "bind", "source": str(Path(state) / "sessions"),
-                       "target": "/run/frontier-session", "bind": {"create_host_path": False}}]
-            path.write_text(json.dumps({"volumes": {"frontier_workspace": workspace},
-                                        "services": {"main": {"volumes": mounts}}}))
             paths.append(path)
         if not self._gpu_count:
             return paths
