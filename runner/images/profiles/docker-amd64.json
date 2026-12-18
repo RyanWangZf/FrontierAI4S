@@ -1,0 +1,4 @@
+{
+  "platform": "linux/amd64",
+  "export": "docker"
+}
