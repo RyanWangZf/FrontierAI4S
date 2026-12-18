@@ -8,6 +8,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; source "$here/config.sh"
 name=$1; k=${2:-6}; out="$EVAL_ROOT/results/$name"; snaps="$out/snapshots"
+if [ -d "$out/submissions" ]; then exec bash "$here/score_submissions.sh" "$name" sampled "$k"; fi
 task=$(cat "$out/task"); [ -f "$out/tasks_dir" ] && export TASKS_DIR=$(cat "$out/tasks_dir")
 mapfile -t picks < <(python3 - "$snaps/index.tsv" "$k" "$out/grace-period.json" <<'PY'
 import calendar, csv, json, os, sys, time

@@ -56,6 +56,21 @@ class LocalGpuDockerEnvironment(DockerEnvironment):
             if (result.return_code or len(names) != self._gpu_count
                     or any(not re.search(r"\b" + re.escape(sku) + r"\b", n, re.I) for n in names)):
                 raise RuntimeError(f"expected {self._gpu_count} x {sku} in task container, found {names}")
+        if os.environ.get("FRONTIER_SUBMIT_SOCKET_DIR") and not self._is_verifier:
+            # Start before the model sees its task. No agent prompt, tool call,
+            # or changes to the task's publication helper are needed.
+            result = await self.exec(command=(
+                "mkdir -p /logs/agent; ready=$(mktemp /tmp/frontier-watch.XXXXXXXX); "
+                "rm -f \"$ready\"; "
+                "nohup python3 /opt/frontier-submission.py watch /workspace/submission "
+                "\"$ready\" </dev/null >/logs/agent/submission-watcher.log 2>&1 & pid=$!; "
+                "for i in $(seq 1 100); do "
+                "if [ -f \"$ready\" ]; then rm -f \"$ready\"; exit 0; fi; "
+                "kill -0 \"$pid\" 2>/dev/null || break; sleep 0.1; done; "
+                "cat /logs/agent/submission-watcher.log >&2; exit 1"
+            ), timeout_sec=20, user="root")
+            if result.return_code != 0:
+                raise RuntimeError("submission watcher failed to start: " + (result.stderr or ""))
 
     @property
     def capabilities(self) -> EnvironmentCapabilities:
@@ -70,6 +85,17 @@ class LocalGpuDockerEnvironment(DockerEnvironment):
         if network:
             path = Path(self._gpu_overlay_dir.name) / "docker-compose-build-network.json"
             path.write_text(json.dumps({"services": {"main": {"build": {"network": network}}}}))
+            paths.append(path)
+        submit_dir = os.environ.get("FRONTIER_SUBMIT_SOCKET_DIR")
+        if submit_dir and not self._is_verifier:
+            path = Path(self._gpu_overlay_dir.name) / "docker-compose-submission.json"
+            client = Path(__file__).resolve().parents[1] / "submission.py"
+            path.write_text(json.dumps({"services": {"main": {"volumes": [
+                {"type": "bind", "source": submit_dir, "target": "/run/frontier-submit", "read_only": True,
+                 "bind": {"create_host_path": False}},
+                {"type": "bind", "source": str(client), "target": "/opt/frontier-submission.py",
+                 "read_only": True, "bind": {"create_host_path": False}},
+            ]}}}))
             paths.append(path)
         if not self._gpu_count:
             return paths
