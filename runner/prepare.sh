@@ -9,10 +9,15 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; source "$here/config.sh"
 task=$1; mkdir -p "$2"; root=$(cd "$2" && pwd); t="$TASKS_DIR/$task"
 [ -d "$t" ] || { echo "Unknown task $task" >&2; exit 1; }
 image="${PREPARE_IMAGE:-frontierai4s-prepare:1}"
-$DOCKER image inspect "$image" >/dev/null 2>&1 || $DOCKER build -q -f "$here/Dockerfile.prepare" -t "$image" "$here"
 inbox() {  # inbox "pip pins" "command"  — run in the prepare image with the task and the data root
-  $DOCKER run --rm ${HF_TOKEN:+-e HF_TOKEN} -v "$t:/task:ro" -v "$root:$root" -w /task "$image" bash -c \
-    "uv venv -q /tmp/v && uv pip install -q --python /tmp/v/bin/python $1 && export PATH=/tmp/v/bin:\$PATH && $2" -- "${@:3}"
+  $DOCKER image inspect "$image" >/dev/null 2>&1 || $DOCKER build -q -f "$here/Dockerfile.prepare" -t "$image" "$here"
+  # Pass requirement specifiers as data. Shell operators in version ranges must stay literal.
+  local -a requirements
+  local pins
+  read -ra requirements <<< "$1"
+  printf -v pins '%q ' "${requirements[@]}"
+  $DOCKER run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp ${HF_TOKEN:+-e HF_TOKEN} -v "$t:/task:ro" -v "$root:$root" -w /task "$image" bash -c \
+    "uv venv -q /tmp/v && uv pip install -q --python /tmp/v/bin/python $pins && export PATH=/tmp/v/bin:\$PATH && $2" -- "${@:3}"
 }
 case "$task" in
   genome-sequence-to-function)            # prepared release from HF, verified; docker-based
@@ -24,10 +29,24 @@ case "$task" in
   mass-spectrometry-molecule-retrieval)   # prepared public view + private grader labels
     inbox "huggingface_hub==0.36.2" "bash environment/data/materialize.sh $root/public $root/labels"
     data=$root/public; private=$root/labels ;;
-  pde-surrogate)                          # agent side: train subtree only; verifier: both subtrees
-    inbox "huggingface_hub==0.36.2 h5py==3.16.0 numpy" \
-      "python environment/data/materialize.py $root/agent --from-release --subtree train && python environment/data/materialize.py $root/verifier --from-release"
-    data=$root/agent; private=$root/verifier ;;
+  pde-surrogate)
+    # The portable runner needs both complete views in one invocation. Keep the
+    # existing release-only command for operators staging upstream files separately.
+    if [[ ${PDE_FULL_VIEWS:-0} == 1 ]]; then
+      inbox "huggingface_hub==0.36.2 h5py==3.16.0 numpy" '
+        set -eu
+        materializer=environment/data/materialize.py
+        split=environment/data/split.json
+        python "$materializer" "$1/agent" --from-release --subtree train
+        python "$materializer" "$1/agent" --pools "$split" --sources -
+        python "$materializer" "$1/verifier-upstream" --manifest "$split" --sources -
+      ' "$root"
+      data=$root/agent; private=$root/verifier-upstream
+    else
+      inbox "huggingface_hub==0.36.2 h5py==3.16.0 numpy" \
+        "python environment/data/materialize.py $root/agent --from-release --subtree train && python environment/data/materialize.py $root/verifier --from-release"
+      data=$root/agent; private=$root/verifier
+    fi ;;
   target-based-drug-screening)
     # Run the pinned release recipe and stage just the allowed files in each view.
     inbox "-r environment/data/requirements.txt" '
@@ -73,7 +92,7 @@ case "$task" in
   protein-design)                         # prepared development views (RCSB snapshot of 2026-10-06, HF) + vendored evaluation view
     inbox "huggingface_hub[hf_xet]>=1.0" "hf download openssi-dev/frontierai4s-protein-design --repo-type dataset --local-dir $root/_dl --include 'development-*.tar' --include MANIFEST.json && for x in $root/_dl/development-*.tar; do tar xf \$x -C $root; done"
     $DOCKER build -q -f "$t/environment/Dockerfile" -t protein-design-dev "$t"
-    $DOCKER run --rm -v "$t:/task:ro" -v "$root:/out" protein-design-dev python3 /task/environment/data/ingest_targets.py --output-root /out/evaluation
+    $DOCKER run --rm -v "$t:/task:ro" -v "$root:/out" --entrypoint python3 protein-design-dev /task/environment/data/ingest_targets.py --output-root /out/evaluation
     data=$root; private=$root ;;
   molecular-pretraining-transfer)         # rebuilt from pinned public sources in the task's runtime image (179 GiB download)
     $DOCKER build -q -f "$t/environment/Dockerfile" --target runtime -t mpt-runtime "$t"
