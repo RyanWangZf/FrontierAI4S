@@ -17,6 +17,7 @@ from . import core as campaign, pyxis
 from harbor_ext.budget import AccountingError, digest, decimal
 import slurm_controller as scheduler
 from slurm_resources import allocation
+from compute import check_indices
 
 HERE = Path(__file__).resolve().parents[1]
 LUSTRE = Path("/lustre/fsw/portfolios/healthcareeng/projects/healthcareeng_monai/JHU/YT_ENV/zifeng")
@@ -84,7 +85,12 @@ def worker(root, config, name, number):
     spec = chain.get("pyxis")
     if not smoke:
         campaign.freeze(root, config, rows, create=False)
-    campaign.check_gpu(gpu, row["gpu_type"], row["gpus"])
+    if spec:
+        # Slurm reports physical IDs. A cgroup can remap them to CUDA ordinals
+        # starting at zero. The native entry point validates visible count and SKU.
+        check_indices(gpu, row["gpus"])
+    else:
+        campaign.check_gpu(gpu, row["gpu_type"], row["gpus"])
     if smoke:
         if not spec:
             raise ValueError("missing Pyxis smoke configuration")

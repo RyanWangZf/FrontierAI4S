@@ -47,11 +47,13 @@ def step(spec, count, mounts, command, keys=(), *, entrypoint=False):
         if any(c in str(source) for c in ",:\n") or not Path(source).exists():
             raise ValueError(f"invalid Pyxis bind source {source}")
         binds.append(f"{source}:{target}:{mode}")
+    driver = ("NVIDIA_VISIBLE_DEVICES", "NVIDIA_DRIVER_CAPABILITIES")
     return ["srun", "--overlap", "--nodes=1", "--ntasks=1", f"--gres=gpu:{count}",
             "--no-container-mount-home", "--no-container-remap-root",
             "--container-entrypoint" if entrypoint else "--no-container-entrypoint",
             "--container-image=" + spec["image"], "--container-mounts=" + ",".join(binds),
-            "--container-workdir=/", "--export=" + (",".join(keys) if keys else "NONE"), *command]
+            "--container-workdir=/", "--container-env=" + ",".join(driver),
+            "--export=" + ",".join(("HOME", *driver, *keys)), *command]
 
 
 @contextmanager
@@ -77,6 +79,18 @@ def capture(workspace, archive, result, log):
             watcher.terminate()
 
 
+def gpu_uuids(env, count):
+    """NVML may expose only the allocation, renumbered from zero."""
+    ids = (env.get("SLURM_STEP_GPUS") or env["SLURM_JOB_GPUS"]).split(",")
+    output = subprocess.check_output(["nvidia-smi", "--query-gpu=index,uuid",
+                                      "--format=csv,noheader"], text=True)
+    visible = dict(line.split(", ") for line in output.splitlines())
+    selected = list(visible.values()) if len(visible) == count else [visible[i] for i in ids]
+    if len(set(selected)) != count or any(not re.fullmatch(r"GPU-[0-9a-fA-F-]+", u) for u in selected):
+        raise ValueError("unable to identify allocated GPUs")
+    return ",".join(selected)
+
+
 def run(spec, row, env, state, result, segment, previous, smoke):
     image = spec["image"]
     if image.startswith("/") and digest(Path(image)) != spec["sha256"]:
@@ -86,6 +100,9 @@ def run(spec, row, env, state, result, segment, previous, smoke):
     agent.mkdir(parents=True)
     tmp = result / "tmp"
     tmp.mkdir()
+    # Enable the Enroot driver hook even for ordinary Python base images.
+    env = dict(env, HOME=str(tmp), NVIDIA_VISIBLE_DEVICES=gpu_uuids(env, row["gpus"]),
+               NVIDIA_DRIVER_CAPABILITIES="compute,utility")
     mounts = {"/tmp": (tmp, "rw"), "/logs/agent": (agent, "rw"),
               "/run/frontier-session": (state / "sessions", "rw"),
               "/opt/frontier": (HERE / "pyxis", "ro"),

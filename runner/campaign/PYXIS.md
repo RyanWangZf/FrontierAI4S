@@ -83,3 +83,18 @@ verifier still requires its existing backend. Pyxis does not reproduce
 Compose sidecars, Docker network policy or site-specific mount isolation.
 Verify these controls before allowing a live autonomous agent. Only use
 trusted images on an isolated site with restricted storage and provider egress.
+
+## Cluster smoke result
+
+On 2026-12-17 two single-H100 allocations on different nodes completed the
+diagnostic in 20 and 15 seconds respectively. Each received 16 CPUs and
+250000 MiB. The image was an existing Debian Python 3.12 SquashFS with
+NumPy 2.0.0. The diagnostic mounted the repository's surface-code scorer.
+It restored the mock session and workspace, validated all 32 synthetic shots
+and stopped at $0.96 cumulative simulated spend. The live provider CLIs,
+full task image, real data and independent verifier remain untested here.
+
+On this cluster the host's Slurm GPU ID can differ from its visible NVML
+index. The worker passes UUIDs to Enroot's NVIDIA hook with compute and
+utility capabilities. The container checks visible device count and model
+via the CUDA driver before invoking the supervisor.

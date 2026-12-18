@@ -30,10 +30,14 @@ def compute_profile(config):
         budget.decimal(compute["gpu_hourly_usd"], "gpu_hourly_usd")))
 
 
-def check_gpu(gpu, gpu_type="H100", count=1):
+def check_indices(gpu, count):
     ids = gpu.split(",")
     if len(ids) != count or any(not re.fullmatch(r"0|[1-9][0-9]*", i) for i in ids) or len(set(ids)) != count:
         raise ValueError(f"select {count} distinct numeric GPU indices")
+
+
+def check_gpu(gpu, gpu_type="H100", count=1):
+    check_indices(gpu, count)
     names = subprocess.check_output(["nvidia-smi", "-i", gpu, "--query-gpu=name",
                                      "--format=csv,noheader"], text=True).strip().splitlines()
     if len(names) != count or any(not re.search(r"\b" + re.escape(gpu_type) + r"\b", n, re.I)

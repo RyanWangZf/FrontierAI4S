@@ -38,7 +38,7 @@ class PyxisTests(unittest.TestCase):
 
     def test_nested_step(self):
         cmd = pyxis.step(self.spec, 1, {"/workspace/data": (self.root, "ro")}, ["true"])
-        for flag in ("--no-container-entrypoint", "--no-container-mount-home", "--export=NONE",
+        for flag in ("--no-container-entrypoint", "--no-container-mount-home", "--export=HOME,NVIDIA_VISIBLE_DEVICES,NVIDIA_DRIVER_CAPABILITIES",
                      "--nodes=1", "--gres=gpu:1", "--overlap", "--container-image=" + str(self.image)):
             self.assertIn(flag, cmd)
         self.assertIn(f"--container-mounts={self.root}:/workspace/data:ro", cmd)
@@ -61,10 +61,16 @@ class PyxisTests(unittest.TestCase):
                 time.sleep(.05)
             self.assertEqual(captured.read_text(), "test")
 
+    def test_gpu_uuids_with_and_without_cgroup_remapping(self):
+        with patch.object(pyxis.subprocess, "check_output", return_value="0, GPU-abc\n") as query:
+            self.assertEqual(pyxis.gpu_uuids({"SLURM_STEP_GPUS": "6"}, 1), "GPU-abc")
+            query.return_value = "0, GPU-abc\n6, GPU-def\n"
+            self.assertEqual(pyxis.gpu_uuids({"SLURM_STEP_GPUS": "6"}, 1), "GPU-def")
+
     def test_image_changed(self):
         self.image.write_bytes(b"new")
         with self.assertRaisesRegex(ValueError, "image changed"):
-            pyxis.run(self.spec, pyxis.ROW, {}, self.root, self.root, {}, "", True)
+            pyxis.run(self.spec, pyxis.ROW, {"SLURM_STEP_GPUS": "3"}, self.root, self.root, {}, "", True)
 
     def test_failed_preparation_never_reserves_or_submits(self):
         reserve = Mock()
