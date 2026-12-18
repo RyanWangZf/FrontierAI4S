@@ -13,7 +13,10 @@ from harbor_ext.budget import AccountingError
 def cli():
     try:
         action = sys.argv[1] if len(sys.argv) > 1 else ""
-        if action in ("prepare", "preflight", "launch"):
+        if action == "astra":
+            from campaign import astra
+            astra.main()
+        elif action in ("prepare", "preflight", "launch"):
             from campaign import batch
             batch.main()
         else:

@@ -91,3 +91,51 @@ GPU-hours use completed allocation rows from sacct (elapsed seconds times
 allocated GPUs). Job steps are excluded. If `usage_complete` is false,
 the numbers are partial. Refresh after outstanding jobs finish and accounting
 catches up. Keep the same site registry for reporting.
+
+## One Astra trial with a shared budget
+
+Use the host Codex CLI (tested with 0.174.0) and an existing login. This
+experimental entry point runs one read-only, shell-disabled model turn at a
+time, separately from the four-agent Harbor benchmark. Set REMOTE_SLURM_CONFIG
+to the trusted site JSON described above. Keep the private trial directory
+outside the checkout. Only its research subdirectory is synced.
+
+```bash
+trial=$(mktemp -d)
+python3 runner/campaign astra "$trial" init runner/campaign/astra.json
+python3 runner/campaign astra "$trial" ask prompt.txt > "$trial/proposal.txt"
+# Review the proposal and place the approved Bash script in $trial/research/train.sh.
+python3 runner/campaign astra "$trial" decide choices.json
+python3 runner/campaign astra "$trial" status
+python3 runner/campaign astra "$trial" logs "$job_id"
+python3 runner/campaign astra "$trial" pull metrics.json --job "$job_id"
+```
+
+Supply a self-contained prompt for each ask. Each decide invocation lets Astra
+select one operator-reviewed option or stop. For example, choices.json can be
+
+```json
+{
+  "goal": "Check training on the prepared development split.",
+  "experiments": [
+    {"name": "smoke", "script": "train.sh", "minutes": 10, "gpus": 1}
+  ]
+}
+```
+
+Use the returned job ID for logs and pull. For manual control use
+`submit smoke train.sh --minutes 10 --gpus 1` in place of decide. No automatic
+retry or continuation occurs. Review code and include previous results in
+the next prompt as needed. The CLI stores pulled files under artifacts and
+prints the local path. The smoke does not invoke the official verifier.
+
+The example sets a $10 target and $2.50 per H100-hour. The runner serializes
+actions in the trial directory, prices completed Codex JSON turns using
+standard API-equivalent rates, and keeps 5% headroom. The last turn can
+overshoot. An incomplete usage record stops further spending. Under the
+remote admission lock, each submission reserves GPUs times requested wall
+time. Reservations include pending jobs and survive accounting lag until
+terminal sacct usage replaces them. Refresh budget.json with status.
+Keep trial.json, turn logs and the Slurm registry intact. Starting another
+trial creates a separate budget. Neither the model estimate nor the configured
+GPU rate represents a provider invoice.

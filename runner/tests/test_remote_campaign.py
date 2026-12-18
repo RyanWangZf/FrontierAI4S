@@ -55,6 +55,17 @@ bash "$(dirname "$log")/run.sh" > "$log"
         with self.assertRaises(ValueError):
             core.plan(self.cfg)
 
+    def test_shared_admission(self):
+        self.site["shared_budget"] = dict(total_usd="10", api_cost_usd="7", gpu_hourly_usd="2.50")
+        with remote.bridge(self.site) as (_, path):
+            blocked = remote.invoke(path, ["submit", "costly", "trial.sh", "--minutes", "61"])
+            self.assertIn("insufficient shared budget", blocked["output"])
+            self.assertFalse(list(self.root.glob("fa-*")))
+            self.assertEqual(remote.invoke(path, ["submit", "ok", "trial.sh"])["code"], 0)
+            second = remote.invoke(path, ["submit", "next", "trial.sh", "--minutes", "1"])
+            self.assertIn("insufficient shared budget", second["output"])
+            self.assertEqual(len(list(self.root.glob("fa-*"))), 1)
+
     def test_bound_cli(self):
         with remote.bridge(self.site) as (public, path):
             def client(*args, ok=True):

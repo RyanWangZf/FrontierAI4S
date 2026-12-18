@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import datetime
+from decimal import Decimal, InvalidOperation
 import fcntl
 import getpass
 import json
@@ -108,7 +109,7 @@ def launch(root, req, name, command, workspace):
     (work / "run.sh").write_bytes(script)
     if req["config"].get("trial_scope"):
         (work / "worker.py").write_text(req["worker"])
-    job = dict(name=name, scope=req["config"].get("trial_scope"), campaign=req.get("campaign"), id=None, state="SUBMITTING", gpus=req["gpus"],
+    job = dict(name=name, scope=req["config"].get("trial_scope"), campaign=req.get("campaign"), id=None, state="SUBMITTING", gpus=req["gpus"], minutes=req["minutes"],
                created=datetime.datetime.now().isoformat(timespec="seconds"),
                directory=str(work), workspace=str(workspace), command=command)
     save(work / "record.json", job)
@@ -205,6 +206,27 @@ def usage(report):
         job["gpu_seconds"] = measured.get(job["id"])
 
 
+def shared_budget(report, config, request_seconds=0):
+    """Called under the same lock as launch. Keep missing sacct entries reserved."""
+    spec = config["shared_budget"]
+    try:
+        limit, rate, api = (Decimal(str(spec[k])) for k in ("total_usd", "gpu_hourly_usd", "api_cost_usd"))
+        if not all(x.is_finite() for x in (limit, rate, api)) or limit <= 0 or rate <= 0 or api < 0:
+            raise ValueError("invalid budget")
+    except InvalidOperation as exc:
+        raise ValueError("invalid budget") from exc
+    held = sum(j["gpus"] * j["minutes"] * 60 for j in report["active"] + report["recent"]
+               if j["gpu_seconds"] is None)
+    spent = rate * report["gpu_seconds"] / 3600
+    reserved = rate * held / 3600
+    available = limit * Decimal("0.95") - api - spent - reserved
+    report["budget"] = dict(total_usd=str(limit), api_cost_usd=str(api), gpu_cost_usd=str(spent),
+                            reserved_usd=str(reserved), available_usd=str(available),
+                            headroom_usd=str(limit * Decimal("0.05")))
+    if request_seconds and request_seconds * rate / 3600 > available:
+        report["blocked"].append("insufficient shared budget for requested GPU wall time")
+
+
 def run(req):
     config = req["config"]
     for key in ("max_nodes", "max_gpus", "gpus_per_node"):
@@ -231,9 +253,11 @@ def run(req):
             config["max_gpus"] = min(config["max_gpus"], config["trial_max_gpus"])
         report = reconcile(root, config)
         report["campaign"] = req.get("campaign")
+        if config.get("trial_scope") and (req["action"] == "status" or "shared_budget" in config):
+            usage(report)
+            if "shared_budget" in config:
+                shared_budget(report, config, req.get("minutes", 0) * req.get("gpus", 0) * 60)
         if req["action"] == "status":
-            if config.get("trial_scope"):
-                usage(report)
             return report
         if report["nodes"] + 1 > config["max_nodes"] or report["gpus"] + req["gpus"] > config["max_gpus"]:
             report["blocked"].append("GPU or node limit exceeded")
