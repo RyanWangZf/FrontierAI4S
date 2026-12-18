@@ -68,9 +68,9 @@ class CrystalGenTaskTests(unittest.TestCase):
     def test_native_layout_and_resources(self) -> None:
         config = tomllib.loads((TASK / "task.toml").read_text())
         self.assertEqual(config["artifacts"], ["/workspace/submission"])
-        self.assertEqual(config["environment"]["gpus"], 8)
+        self.assertEqual(config["environment"]["gpus"], 1)
         self.assertEqual(config["verifier"]["environment_mode"], "separate")
-        self.assertEqual(config["verifier"]["environment"]["gpus"], 8)
+        self.assertEqual(config["verifier"]["environment"]["gpus"], 1)
         for relative in (
             "README.md", "instruction.md", "environment/contract.md",
             "environment/Dockerfile", "environment/docker-compose.yaml",

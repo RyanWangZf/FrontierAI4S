@@ -16,7 +16,9 @@ services:
     build:
       context: .
       target: main
-    gpus: all
+    gpus:
+      - driver: nvidia
+        count: 1
     network_mode: none
     shm_size: "64gb"
     volumes:

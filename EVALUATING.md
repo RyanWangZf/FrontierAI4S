@@ -13,11 +13,10 @@ all in this repository or in public data releases; only natural-disease-progress
 
 ## 1. What you need
 
-- **GPUs.** The published results gave every session **one H100**, although 16 tasks declare 8× H100 in their
-  `task.toml`. Run the same way to compare with them (section 4). An 8-GPU host then runs eight sessions in
-  parallel. Scoring uses each task's verifier resources: eight GPUs for 8 tasks, one GPU for 11, none for
-  tokamak-magnetic-control.
-  Results on other GPU types are not comparable; if you have no choice, record it (section 6).
+- **GPUs.** All tasks default to one H100 for research and scoring. Historical runs used one
+  H100 for research and task-specific scoring allocations of up to eight GPUs. Use a separate
+  [compute profile](runner/COMPUTE.md) for other hardware.
+  Report the GPU type and count alongside results and compare runs within the same profile.
 - **Time.** A session takes 48 h plus a five-minute submission window. The verifier runs afterwards, and its
   time limit ranges from 1 h (surface-code-decoding) to 72 h (crystal-structure-generation; see `[verifier]` in
   `task.toml`).
@@ -97,10 +96,8 @@ Claude Code 2.1.319 with `CLAUDE_MODEL=anthropic/claude-fable-5-2 CLAUDE_REASONI
     earth-observation-pretraining-transfer ran with 64 CPUs and 128 GiB: use `AGENT_CPUS=64 AGENT_MEMORY_MB=131072`
     for them.
   - Without `GPU_IDS`, every one-GPU session gets GPU 0.
-  - Scoring runs when the session ends, with the task's verifier resources (up to eight GPUs), one verification
-    at a time. It takes GPUs from `VERIFY_GPU_IDS`; empty means any GPU, and by default it uses `GPU_IDS`, which is
-    too few for an eight-GPU verifier. Scoring on GPUs that other sessions still use slows both. On a busy host,
-    give `VERIFY_GPU_IDS` free GPUs, or rescore later with `runner/run_verify.sh`.
+  - Scoring uses the same GPU profile as research, one verification at a time.
+    Select idle devices using `VERIFY_GPU_IDS` (defaults to `GPU_IDS`), or score later.
 - **Runs per pair.** One session per task and agent. If a session fails for an infrastructure reason (lost
   GPUs, a host crash, a full disk), tell us before rerunning it, and keep the failed run's results folder.
 - **Progress.** Watch `$EVAL_ROOT/results/NAME/`: `trial.log`, `snapshot.log` and `snapshots/index.tsv`, which

@@ -25,7 +25,7 @@ network_mode = "no-network"
 cpus = 96
 memory_mb = 786432
 storage_mb = 1048576
-gpus = 8
+gpus = 1
 gpu_types = ["H100"]
 build_timeout_sec = 7200.0
 
@@ -38,6 +38,6 @@ network_mode = "no-network"
 cpus = 64
 memory_mb = 262144
 storage_mb = 102400
-gpus = 8
+gpus = 1
 gpu_types = ["H100"]
 build_timeout_sec = 7200.0

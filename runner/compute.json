@@ -1,0 +1,3 @@
+{
+  "compute": {"gpu_type": "H100", "gpus": 1, "gpu_hourly_usd": "2.50"}
+}
