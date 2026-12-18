@@ -1,4 +1,4 @@
-"""Local Apptainer task runtime and Codex stdio tool. No secrets enter task mounts."""
+"""Persistent Apptainer research and independent offline verification."""
 import contextlib
 import fcntl
 import json
@@ -6,13 +6,13 @@ import os
 from pathlib import Path
 import re
 import shutil
-import shlex
 import subprocess as sp
 import sys
 import tempfile
 import time
 
 import submission
+from apptainer_gateway import gateway, provider
 from compute import check_gpu
 from harbor_ext import budget
 
@@ -59,6 +59,10 @@ class Runtime:
                   self.task / "instruction.md"):
             if not p.is_file():
                 raise ValueError(f"missing {p}")
+        auth = local(self.env["CODEX_AUTH_JSON"])
+        provider(load(auth))
+        if any(auth.is_relative_to(local(source)) for source in self.cfg["research"].values()):
+            raise ValueError("Codex login must be outside all research mounts")
         helper = local(Path(self.env["CODEX_BIN"]).with_name("codex-code-mode-host"))
         if not os.access(helper, os.X_OK):
             raise ValueError("missing executable codex-code-mode-host next to CODEX_BIN")
@@ -92,12 +96,21 @@ class Runtime:
                 *self.cfg.get("environment", []), *args]
         return list(map(str, cmd)), env
 
-    def research(self, out, command):
+    def research(self, out, endpoint):
         mounts = {dst: (src, "ro") for dst, src in self.cfg["research"].items()}
-        if "/workspace" in mounts:
+        if any(not p.startswith("/workspace/") or Path(p) == Path("/workspace") or ".." in Path(p).parts for p in mounts):
             raise ValueError("research mounts must not replace the workspace")
+        binary = local(self.env["CODEX_BIN"])
+        mounts.update({
+            "/model": (endpoint, "ro"),
+            "/trial": (out / "agent", "rw"),
+            "/opt/frontier/codex": (binary, "ro"),
+            "/opt/frontier/codex-code-mode-host": (binary.with_name("codex-code-mode-host"), "ro"),
+            "/opt/frontier/budget.py": (HERE / "harbor_ext/budget.py", "ro"),
+            "/opt/frontier/session.py": (HERE / "apptainer_session.py", "ro"),
+        })
         return self.command(out / "research", {"/workspace": (out / "workspace", "rw"), **mounts},
-                            True, "/workspace", ["bash", "-c", command])
+                            True, "/workspace", ["python3", "-I", "/opt/frontier/session.py"])
 
     def score(self, out, policy):
         with local(self.root / ".verify.lock").open("a") as lock:
@@ -164,37 +177,6 @@ class Runtime:
             raise ValueError("invalid verifier reward")
 
 
-def serve(runtime, out):
-    tool = dict(name="task_shell", description="Run bash in the offline GPU task container at /workspace. Files persist, processes do not.",
-                inputSchema={"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":False})
-    for line in sys.stdin:
-        req = json.loads(line)
-        if "id" not in req:
-            continue
-        method = req["method"]
-        reply = dict(jsonrpc="2.0", id=req["id"])
-        if method == "initialize":
-            reply["result"] = dict(protocolVersion=req["params"]["protocolVersion"], capabilities={"tools":{}},
-                                   serverInfo={"name":"frontier","version":"1.0"})
-        elif method == "tools/list":
-            reply["result"] = {"tools":[tool]}
-        elif method == "tools/call" and req["params"]["name"] == "task_shell":
-            try:
-                cmd, env = runtime.research(out, req["params"]["arguments"]["command"])
-                with tempfile.TemporaryFile(dir=out) as log:
-                    proc = sp.run(cmd, env=env, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, timeout=300)
-                    log.seek(max(0, log.tell()-16000))
-                    result = f"exit {proc.returncode}\n" + log.read().decode(errors="replace")
-            except Exception as exc:
-                result = str(exc)
-            reply["result"] = {"content":[{"type":"text","text":result}]}
-        elif method == "ping":
-            reply["result"] = {}
-        else:
-            reply["error"] = dict(code=-32601, message="unknown method")
-        print(json.dumps(reply), flush=True)
-
-
 def stop(proc):
     if proc.poll() is None:
         proc.terminate()
@@ -234,69 +216,28 @@ def codex(runtime, out, name):
     env = runtime.env
     cap = budget.decimal(env["API_BUDGET_USD"], "API_BUDGET_USD")
     model = budget.model_id(env["CODEX_MODEL"])
-    binary = local(env["CODEX_BIN"])
+    auth = load(env["CODEX_AUTH_JSON"])
     agent = out / "agent"
-    agent.mkdir()
-    work = agent / "control"
-    work.mkdir()
-    home = agent / "codex"
-    home.mkdir(mode=0o700)
-    auth = home / "auth.json"
+    agent.mkdir(mode=0o700)
     cfg = dict(kind="codex", trial=name, model=model, reasoning=env["CODEX_REASONING"], budget=str(cap),
-               codex_binary=str(binary), auth_mode="chatgpt", headroom=env.get("API_BUDGET_HEADROOM_USD", ""),
+               auth_mode=auth.get("auth_mode", "apikey"), headroom=env.get("API_BUDGET_HEADROOM_USD", ""),
                gpu_type=env["GPU_TYPE"], gpus=env["GPUS"], gpu_rate=env["GPU_HOURLY_RATE_USD"])
-    child = dict(PATH=env["PATH"], HOME=str(agent), CODEX_HOME=str(home), TMPDIR=str(work),
-                 XDG_CACHE_HOME=str(agent / "cache"), GIT_CONFIG_NOSYSTEM="1", PYTHONDONTWRITEBYTECODE="1")
-    args = [str(HERE / "apptainer_backend.py"), "tool", str(runtime.root), runtime.task.name, str(out),
-            runtime.gpu, cfg["gpu_type"], cfg["gpus"], str(runtime.profile.parent)]
-    config = f'''web_search = "disabled"
-sandbox_mode = "read-only"
-project_doc_max_bytes = 0
-approval_policy = "never"
-[features]
-shell_tool = false
-unified_exec = false
-view_image = false
-apps = false
-plugins = false
-remote_plugin = false
-browser_use = false
-image_generation = false
-shell_snapshot = false
-[agents]
-enabled = false
-[mcp_servers.frontier]
-command = {json.dumps(sys.executable)}
-args = {json.dumps(args)}
-required = true
-tool_timeout_sec = 330
-[mcp_servers.frontier.tools.task_shell]
-approval_mode = "approve"
-'''
-    (home / "config.toml").write_text(config)
-    instructions = local(runtime.task / "instruction.md").read_text()
-    prompt = ("Use only the frontier task_shell MCP tool in the offline task container. "
-              "Work in /workspace. Do not access the controller or its files. "
-              "Each shell call has a 300 second timeout. Files persist across calls.\n" + instructions)
-    (work / "initial.txt").write_text(prompt)
-    (work / "continue.txt").write_text(budget.CODEX_CONTINUE_PROMPT)
-    options = ["--json", "--skip-git-repo-check", "-m", model,
-               "-c", "model_reasoning_effort=" + json.dumps(cfg["reasoning"]), "-"]
-    first = shlex.join([str(binary), "exec", *options])
-    resume = shlex.join([str(binary), "exec", "resume", "--last", *options])
-    output = out / "events.jsonl"
-    dest = shlex.quote(str(output))
-    cfg.update(output=str(output), first=f"{first} < initial.txt >> {dest}",
-               resume=f"{resume} < continue.txt >> {dest}")
+    _, reserve, _ = budget.constraints("codex", model, str(cap), "", headroom=cfg["headroom"])
+    submission.write_json(agent / "trial.json", cfg)
+    shutil.copyfile(local(runtime.task / "instruction.md"), agent / "initial.txt")
+    tmp = local(Path(env.get("TMPDIR") or runtime.root))
     try:
-        shutil.copyfile(local(env["CODEX_AUTH_JSON"]), auth)
-        auth.chmod(0o600)
-        # Run the supervisor separately so its child cleanup cannot stop the watcher.
-        with (agent / "stderr.log").open("xb") as log:
-            sp.run([sys.executable, HERE / "harbor_ext/budget.py", "supervise", json.dumps(cfg)],
-                   env=child, cwd=work, stderr=log, check=True)
+        with gateway(tmp, auth, model, cap, out / "gateway-usage.jsonl", reserve=reserve) as endpoint:
+            cmd, child = runtime.research(out, endpoint)
+            with (out / "research.log").open("xb") as log:
+                sp.run(cmd, env=child, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, check=True)
     finally:
-        auth.unlink(missing_ok=True)
+        for filename in ("budget.json", "budget-usage.jsonl", "events.jsonl"):
+            path = local(agent / filename)
+            if path.is_file():
+                shutil.copyfile(path, out / filename)
+    if load(out / "budget.json").get("budget_valid") is not True:
+        raise budget.AccountingError("invalid or incomplete sandbox budget")
 
 
 def run(runtime, name, package=None):
@@ -323,9 +264,6 @@ def run(runtime, name, package=None):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    if sys.argv[1] == "tool":
-        root, task, out, gpu, sku, count, profiles = sys.argv[2:]
-        serve(Runtime(Path(root), task, gpu, dict(GPU_TYPE=sku, GPUS=count, ENVS_DIR=profiles)), local(out))
-    elif sys.argv[1] in ("run", "verify"):
+    if sys.argv[1] in ("run", "verify"):
         run(Runtime(Path(os.environ["EVAL_ROOT"]), sys.argv[2], os.environ["GPU_IDS"], os.environ),
             sys.argv[3], sys.argv[4] if sys.argv[1] == "verify" else None)

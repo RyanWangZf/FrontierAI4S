@@ -192,6 +192,9 @@ def main():
         for row in selected:
             out = root / "results" / row["name"]
             ledger = out / "budget.json"
+            if not ledger.exists() and row.get("backend") == "apptainer":
+                from apptainer_backend import local
+                ledger = local(out / "agent/budget.json")
             if not ledger.exists():
                 ledger = root / "trials" / row["name"] / "agent" / "budget.json"
             data = json.loads(ledger.read_text()) if ledger.exists() else {}

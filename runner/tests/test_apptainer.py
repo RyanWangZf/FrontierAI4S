@@ -11,6 +11,7 @@ HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 import apptainer_backend as backend
 from campaign import batch, core
+from apptainer_session import CONFIG
 from harbor_ext import budget
 
 
@@ -44,13 +45,19 @@ class ApptainerTests(unittest.TestCase):
             (root/"envs").mkdir()
             profile = dict(binary=str(root/"app"), image=str(root/"test.sif"), research={"/workspace/data":str(root/"dev")})
             (root/"envs/example.apptainer.json").write_text(json.dumps(profile))
-            runtime = backend.Runtime(root, "example", "3", {"CODEX_AUTH_JSON":"secret"})
+            runtime = backend.Runtime(root, "example", "3", {"CODEX_AUTH_JSON":"secret", "CODEX_BIN": str(root/"bin/codex")})
             with patch.object(runtime, "devices", return_value="GPU-example"):
-                cmd, env = runtime.research(root, "true")
+                cmd, env = runtime.research(root, root/"endpoint")
             self.assertIn("CUDA_VISIBLE_DEVICES=GPU-example", cmd)
             self.assertIn("none", cmd)
             self.assertIn(str(root/"dev")+":/workspace/data:ro", cmd)
             self.assertNotIn("CODEX_AUTH_JSON", env)
+            self.assertNotIn("secret", str(cmd))
+            self.assertIn(str(root/"endpoint")+":/model:ro", cmd)
+            self.assertIn(str(root/"bin/codex")+":/opt/frontier/codex:ro", cmd)
+            self.assertEqual(cmd[-3:], ["python3", "-I", "/opt/frontier/session.py"])
+            self.assertNotIn("mcp_servers", CONFIG)
+            self.assertNotIn("shell_tool = false", CONFIG)
             cmd, env = runtime.command(root/"cpu", {}, False, "/out", ["true"])
             self.assertNotIn("--nv", cmd)
             self.assertFalse(any("/workspace" in x for x in cmd))
@@ -78,10 +85,10 @@ class ApptainerTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "linux", "Linux budget supervisor")
     def test_same_session_continues_until_budget(self):
-        from types import SimpleNamespace
+        import subprocess
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            binary = root / "codex"
+            binary = root / "test-cli"
             binary.write_text("#!" + sys.executable + "\n" + r'''
 import json, os, sys
 from pathlib import Path
@@ -113,16 +120,17 @@ with log.open("a") as f:
 print(json.dumps(dict(type="turn.completed", usage=total)))
 ''')
             binary.chmod(0o700)
-            auth = root / "auth.json"
-            auth.write_text("{}")
-            (root / "instruction.md").write_text("Task instructions")
-            env = core.environment(batch.queue(self.config, "first")[0], root, "0")
-            env.update(CODEX_BIN=str(binary), CODEX_AUTH_JSON=str(auth), API_BUDGET_USD="1")
-            runtime = SimpleNamespace(task=root, env=env, gpu="0", root=root, profile=root/"profile.json")
-            backend.codex(runtime, root, "offline")
+            (root / "initial.txt").write_text("Task instructions")
+            cfg = dict(kind="codex", trial="offline", model="gpt-6.2-sol", reasoning="medium",
+                       auth_mode="mock", budget="1", gpu_type="H200", gpus="1", gpu_rate="2.50")
+            # The supervisor owns its process group and must run separately.
+            script = ("from apptainer_session import supervise; from pathlib import Path; "
+                      "raise SystemExit(supervise(" + repr(cfg) + ",Path.cwd(),Path.cwd()/'test-cli',1234))")
+            subprocess.run([sys.executable, "-c", script], cwd=root, check=True,
+                           env=dict(os.environ, PYTHONPATH=str(HERE)), timeout=20)
             report = backend.load(root/"budget.json")
             self.assertEqual(report["invocations"], 2)
             self.assertEqual(report["stop_reason"], "api_budget")
             self.assertEqual(report["api_cost_usd"], .96)
             self.assertTrue(report["budget_valid"])
-            self.assertFalse((root/"agent/codex/auth.json").exists())
+            self.assertFalse((root/"codex/auth.json").exists())
