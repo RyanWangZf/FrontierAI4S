@@ -100,6 +100,57 @@ time, separately from the four-agent Harbor benchmark. Set REMOTE_SLURM_CONFIG
 to the trusted site JSON described above. Keep the private trial directory
 outside the checkout. Only its research subdirectory is synced.
 
+### Autonomous research
+
+Set REMOTE_SLURM_CONFIG to the host site file with a trusted Pyxis image
+and development-only data. Run the following from the repository root.
+
+```bash
+trial=$(mktemp -d)
+echo "$trial"
+python3 runner/campaign astra "$trial" init runner/campaign/astra.json
+python3 runner/campaign astra "$trial" auto
+```
+
+No experiment list or handwritten training script is required. Astra reads the
+task instructions, inspects public starter files, writes or replaces source
+files, and chooses the experiment name, script, GPU count and duration. Each
+model reply describes a research action. The host translates a submit action
+into a trial-bound remote-slurm command. Only the compute container executes
+the generated code. Use a site configured to isolate untrusted workloads,
+including filesystem mounts, process visibility and network egress. Pyxis
+mount flags alone do not ensure network isolation.
+
+The runner waits for the job and its accounting record. It feeds log tails
+and job status back to Astra, including failures and timeouts. The model can
+pull text artifacts, inspect its own code and revise the next experiment.
+It decides how to checkpoint and resume. Local writes use flat filenames
+in research/. Jobs share a persistent cluster workspace and may create
+subdirectories there. The agent is instructed to publish its latest replayable
+package under submission/ in that workspace. Scoring is a separate operation.
+
+Inspect budget.json, research-history.jsonl and agent-actions.jsonl in the
+trial directory while it runs. Turn event files preserve the generated code.
+Run `touch "$trial/STOP"` from another terminal to request a stop. This does
+not cancel any running job or interrupt a model request. Remove the marker
+and repeat the auto command with the same directory to resume. Reconciliation
+precedes each new model turn. A missing usage record, unconfirmed submission
+or repeated protocol errors require investigation before proceeding.
+
+The runner keeps financial fields out of the model prompt. It charges every
+completed model turn, including file reads and failed proposals, and rechecks
+admission after inference. A finish message cannot terminate research. The
+host stops when even a one-minute, one-GPU allocation cannot fit after the
+5% margin. A request that is too large gets generic feedback to try a smaller
+allocation. Model turns may overshoot the cutoff. Test results must stay
+outside research feedback.
+
+For a fixed experimental menu, pass the optional choices.json argument to
+auto. In that mode the model ranks reviewed experiments and the runner
+selects the highest-ranked affordable request.
+
+### Manual single-turn commands
+
 ```bash
 trial=$(mktemp -d)
 python3 runner/campaign astra "$trial" init runner/campaign/astra.json
@@ -139,24 +190,3 @@ terminal sacct usage replaces them. Refresh budget.json with status.
 Keep trial.json, turn logs and the Slurm registry intact. Starting another
 trial creates a separate budget. Neither the model estimate nor the configured
 GPU rate represents a provider invoice.
-
-### Continuous research with host-side accounting
-
-Run `python3 runner/campaign astra "$trial" auto choices.json` after init.
-Use repeatable reviewed experiments that read checkpoints, persist improvements
-in the trial workspace, and print concise validation results. Include a short
-allocation for incremental work. Keep financial details out of operator-written
-prompts, experiment descriptions and logs.
-
-The model ranks the full list on each turn. The host chooses the highest-ranked
-request that still fits after inference. It waits for settlement and feeds back
-the last five job outcomes, including errors. Restart the command with the same
-directory after an interruption. The runner reconciles outstanding jobs before
-requesting another turn. No model-generated shell is executed by auto.
-
-Astra runs in an empty working directory. The runner never inserts the limit,
-prices, remaining balance or headroom into ask, decide or auto prompts.
-A finish message is not a stop command in auto. Three invalid replies in a row
-raise a protocol error. Research stops at the host cutoff or when no reviewed
-allocation fits. The existing 5% margin still applies. Keep test evaluation
-separate from research feedback. Auto does not initiate a verifier run.

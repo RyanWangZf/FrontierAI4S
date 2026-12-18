@@ -80,6 +80,47 @@ class BudgetTests(unittest.TestCase):
             state = json.loads((root / "budget.json").read_text())
             self.assertEqual(state["stop_reason"], "budget_cutoff")
 
+    def test_research_files_and_boundaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            work = root / "research"
+            work.mkdir()
+            (root / "private").write_text("host-only")
+            (work / "link").symlink_to(root / "private")
+            site = dict(local_workspace=str(work), gpus_per_node=8)
+            row = dict(task="surface-code-decoding", max_gpus=1)
+            apply = lambda msg: astra.research.apply(root, row, site, root / "site.json", msg)
+            for name in ("../private", "/abs", ".frontierignore", "link", "a/b", "-h"):
+                with self.assertRaises(ValueError):
+                    apply(json.dumps(dict(files={name: "changed"})))
+            for ref in ("local/link", "starter/../tests", "local/../../private", "job/12/../private"):
+                with self.assertRaises(ValueError):
+                    apply(json.dumps(dict(read=[ref])))
+            self.assertEqual((root / "private").read_text(), "host-only")
+            with self.assertRaises(ValueError):
+                apply("#!/bin/bash\n# minutes=30 gpus=2\necho rejected")
+            job, _ = apply("#!/bin/bash\n# minutes=4 gpus=1\necho approved")
+            self.assertEqual(job["script"], "experiment.sh")
+            self.assertEqual(job["minutes"], 4)
+            self.assertIn("echo approved", (work / job["script"]).read_text())
+
+    def test_external_stop_after_model_turn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "research").mkdir()
+            row = dict(gpu_hourly_usd="3", task="surface-code-decoding", gpu_type="H100", max_gpus=1)
+            site = dict(gpus_per_node=8, shared_budget=dict(api_cost_usd="0"))
+            def model(*args):
+                (root / "STOP").touch()
+                return Decimal("0.12"), "#!/bin/bash\n# minutes=1\necho stopped"
+            state = dict(usage_complete=True, recent=[], budget=dict(available_usd="5"))
+            with patch.object(astra, "ask", model), patch.object(astra.remote, "inspect", return_value=state), \
+                    patch.object(astra.remote, "invoke") as invoke:
+                astra.continuous(root, row, site, root / "site.json")
+            invoke.assert_not_called()
+            self.assertEqual(site["shared_budget"]["api_cost_usd"], "0.12")
+            self.assertEqual(json.loads((root / "budget.json").read_text())["stop_reason"], "operator_stop")
+
     def test_model_cutoff(self):
         with patch.object(astra.subprocess, "run") as proc:
             with self.assertRaisesRegex(ValueError, "cutoff"):

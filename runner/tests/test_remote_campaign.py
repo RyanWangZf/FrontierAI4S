@@ -68,6 +68,82 @@ bash "$(dirname "$log")/run.sh" > "$log"
             spawn.assert_not_called()
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_autonomous_research(self):
+        # Exercise the actual campaign CLI, JSON usage meter, rsync, broker and
+        # controller. Only Codex, SSH and the scheduler are deterministic doubles.
+        self.tool("srun", r'''
+for arg in "$@"; do
+    case "$arg" in
+        --chdir=*) cd "${arg#*=}" ;;
+        --job-name=*) name="${arg#*=}" ;;
+        --output=*) log="${arg#*=}" ;;
+        --error=*) err="${arg#*=}" ;;
+    esac
+done
+if [ -e "$MOCK/first" ]; then id=102; else id=101; touch "$MOCK/first"; fi
+state=COMPLETED
+bash "$(dirname "$log")/run.sh" >"$log" 2>"$err" || state=FAILED
+echo "$id|$name|$state" >> "$MOCK/accounting"
+echo "$id|$name|30|cpu=1,gres/gpu=1|$state" >> "$MOCK/usage"
+''')
+        self.tool("sacct", '''
+case "$*" in
+    *ElapsedRaw*) cat "$MOCK/usage" ;;
+    *) cat "$MOCK/accounting" ;;
+esac
+''')
+        self.tool("codex", r'''
+python3 "$MOCK/model.py"
+''')
+        (self.base / "model.py").write_text(r'''
+import json, os, sys
+from pathlib import Path
+base = Path(os.environ["MOCK"])
+prompt = sys.stdin.read()
+assert "Decode logical errors" in prompt
+assert not any(s in prompt for s in ("api_cost_usd", "total_usd", "available_usd", "headroom_usd"))
+assert not list(Path.cwd().iterdir())
+counter = base / "calls"
+n = int(counter.read_text()) if counter.exists() else 0
+counter.write_text(str(n + 1))
+job = dict(name="learn", script="launch.sh", minutes=1, gpus=1)
+if n == 0:
+    action = dict(read=["starter/contract.md"])
+elif n == 1:
+    assert "Runtime and evaluation contract" in prompt
+    action = dict(files={"launch.sh":"python3 fit.py\n", "fit.py":"raise ValueError('bad shape')\n"},
+                  submit=job, notes="First hypothesis")
+elif n == 2:
+    assert "bad shape" in prompt and "First hypothesis" in prompt and "FAILED" in prompt
+    action = dict(files={"fit.py": "print('trained')\nimport os\nopen(os.environ['OUTPUT_DIR']+'/result','w').write('accuracy=0.82')\n"},
+                  submit=job)
+elif n == 3:
+    assert "trained" in prompt and "COMPLETED" in prompt
+    action = dict(read=["job/102/result","local/fit.py"])
+elif n == 4:
+    assert "accuracy=0.82" in prompt and "OUTPUT_DIR" in prompt
+    action = dict(files={"launch.sh":"exit 7\n"}, submit=job)
+else:
+    raise AssertionError("runner should have stopped")
+print(json.dumps(dict(type="item.completed", item=dict(type="agent_message",text=json.dumps(action)))))
+print(json.dumps(dict(type="turn.completed",usage=dict(input_tokens=1000,cached_input_tokens=0,output_tokens=2300))))
+''')
+        root = self.base / "auto"
+        root.mkdir()
+        (root / "research").mkdir()
+        site = dict(self.site, local_workspace=str(root / "research"))
+        row = dict(self.row, task="surface-code-decoding", total_usd="0.60", gpu_hourly_usd="3")
+        (root / "trial.json").write_text(json.dumps(dict(site=site, row=row)))
+        result = subprocess.run([sys.executable, "-B", HERE / "campaign", "astra", root, "auto"],
+                                text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.base / "calls").read_text(), "5")
+        state = json.loads((root / "budget.json").read_text())
+        self.assertEqual(state["stop_reason"], "no_affordable_allocation")
+        self.assertEqual(state["gpu_seconds"], 60)
+        self.assertEqual(len(state["recent"]), 2)
+        self.assertEqual((root / "research/launch.sh").read_text(), "python3 fit.py\n")
+
     def test_shared_admission(self):
         self.site["shared_budget"] = dict(total_usd="10", api_cost_usd="7", gpu_hourly_usd="2.50")
         with remote.bridge(self.site) as (_, path):
