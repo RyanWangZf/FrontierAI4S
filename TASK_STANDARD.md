@@ -22,10 +22,11 @@ the conventions on top of it.
 4. **Evaluate (controller, invisible to the agent).** The controller snapshots
    `/workspace/submission` whenever it likes and scores the snapshot with `tests/` in a separate,
    offline verifier container. The development budget is part of this external setup. It lives in
-   `task.toml`, never in the instruction. There are two standard budgets, both 48 hours on H100s:
-   **8× H100** for tasks whose research is substantial GPU training (at least 64 CPUs, 512 GiB
-   memory, 1 TiB disk), and **1× H100** for lightweight tasks: small models, CPU-bound simulation
-   or tabular data (at least 64 CPUs, 128 GiB, 500 GiB). CPUs, memory and disk are floors; more is fine.
+   `task.toml`, never in the instruction. All tasks default to **1× H100** for development and
+   independent scoring. A [compute profile](runner/COMPUTE.md)
+   can select another GPU model or count. Keep CPU, memory and storage requirements task-specific.
+   The time-based reference setup uses 48 hours for development. The inference campaign
+   instead tracks a separate inference allowance and reports allocated GPU hours.
 
 ## What the agent sees
 
@@ -118,7 +119,7 @@ network_mode = "no-network"     # never network_mode in docker-compose.yaml
 cpus = 32
 memory_mb = 262144
 storage_mb = 409600
-gpus = 8
+gpus = 1
 gpu_types = ["H100"]
 
 [verifier]

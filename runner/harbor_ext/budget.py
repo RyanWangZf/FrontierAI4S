@@ -126,11 +126,14 @@ def resolve_budget(kind, model, api_budget, hours, grace="0", api_headroom="",
         limit, reserve, seconds = constraints(kind, model, total, hours, grace,
                                                total_headroom, codex_version)
         return limit, reserve, seconds, rate
-    if gpu_rate or total_headroom:
-        raise AccountingError("GPU_HOURLY_RATE_USD / TOTAL_BUDGET_HEADROOM_USD require TOTAL_BUDGET_USD")
+    if total_headroom:
+        raise AccountingError("TOTAL_BUDGET_HEADROOM_USD requires TOTAL_BUDGET_USD")
+    if gpu_rate and (not api_budget or not re.fullmatch(r"[1-9][0-9]*", gpus)):
+        raise AccountingError("GPU cost tracking requires an API budget and positive GPUS")
+    rate = decimal(gpu_rate, "GPU_HOURLY_RATE_USD") if gpu_rate else ZERO
     limit, reserve, seconds = constraints(kind, model, api_budget, hours, grace,
                                            api_headroom, codex_version)
-    return limit, reserve, seconds, ZERO
+    return limit, reserve, seconds, rate
 
 
 def token_vector(usage, *, require_total=True):
@@ -181,8 +184,9 @@ async def wrap(environment, kind, first, resume, output):
         "output": output,
         "budget": total or os.environ["HARBOR_API_BUDGET_USD"],
         "headroom": os.environ.get("HARBOR_TOTAL_BUDGET_HEADROOM_USD" if total else "HARBOR_API_BUDGET_HEADROOM_USD", ""),
-        "gpu_rate": os.environ.get("HARBOR_GPU_HOURLY_RATE_USD", DEFAULT_GPU_HOURLY_RATE) if total else "",
-        "gpus": os.environ.get("HARBOR_BUDGET_GPUS", "") if total else "",
+        "gpu_rate": os.environ.get("HARBOR_GPU_HOURLY_RATE_USD", DEFAULT_GPU_HOURLY_RATE if total else ""),
+        "gpus": os.environ.get("HARBOR_BUDGET_GPUS", ""),
+        "gpu_type": os.environ.get("HARBOR_GPU_TYPE", "H100"),
         "budget_kind": "total" if total else "api",
         "seconds": os.environ.get("HARBOR_BUDGET_SECONDS", ""),
         "model": os.environ["HARBOR_BUDGET_MODEL"],
@@ -258,9 +262,14 @@ class Ledger:
         self.budget_kind = cfg.get("budget_kind", "api")
         if self.budget_kind not in ("api", "total"):
             raise AccountingError("unknown budget kind")
-        if self.budget_kind == "total" and cfg.get("gpus") != "1":
-            raise AccountingError("total budget requires one allocated H100")
-        self.gpu_rate = decimal(cfg["gpu_rate"], "GPU_HOURLY_RATE_USD") if self.budget_kind == "total" else ZERO
+        self.gpu_count = 0
+        if self.budget_kind == "total" or cfg.get("gpu_rate"):
+            if not re.fullmatch(r"[1-9][0-9]*", cfg.get("gpus", "")):
+                raise AccountingError("GPU accounting requires positive GPUS")
+            self.gpu_count = int(cfg["gpus"])
+            if self.budget_kind == "total" and self.gpu_count != 1:
+                raise AccountingError("legacy total mode requires one GPU")
+        self.gpu_rate = decimal(cfg["gpu_rate"], "GPU_HOURLY_RATE_USD") if self.budget_kind == "total" or cfg.get("gpu_rate") else ZERO
         self.cost = ZERO  # confirmed API subtotal
         self.provisional = ZERO  # live Claude estimate since last result
         self.start = time.monotonic()
@@ -283,10 +292,13 @@ class Ledger:
         return (time.monotonic() if self.end is None else self.end) - self.start
 
     def gpu_cost(self, elapsed=None):
-        return Decimal(str(self.elapsed() if elapsed is None else elapsed)) * self.gpu_rate / 3600
+        return Decimal(str(self.elapsed() if elapsed is None else elapsed)) * self.gpu_count * self.gpu_rate / 3600
 
     def total_cost(self, elapsed=None):
         return self.cost + self.provisional + self.gpu_cost(elapsed)
+
+    def budget_spend(self, elapsed=None):
+        return self.total_cost(elapsed) if self.budget_kind == "total" else self.cost + self.provisional
 
     @property
     def budget_reason(self):
@@ -320,6 +332,7 @@ class Ledger:
         gpu = self.gpu_cost(elapsed)
         api = self.cost + self.provisional
         total = api + gpu
+        spend = self.budget_spend(elapsed)
         price_version, price_source, rates, cache_policy = {
             "codex": (PRICE_VERSION, PRICE_SOURCE, RATES, "30m"),
             "claude-code": (
@@ -330,6 +343,7 @@ class Ledger:
         }[kind]
         data = {
             "schema_version": 1,
+            "budget_spend_usd": float(spend),
             "trial": self.cfg["trial"],
             "agent_kind": kind,
             "model": self.cfg["model"],
@@ -349,14 +363,14 @@ class Ledger:
             "api_cost_usd": float(api),
             "confirmed_api_cost_usd": float(self.cost),
             "provisional_api_cost_usd": float(self.provisional),
-            "gpu_type": "H100" if self.gpu_rate else None,
-            "allocated_gpus": 1 if self.gpu_rate else None,
+            "gpu_type": self.cfg.get("gpu_type", "H100") if self.gpu_rate else None,
+            "allocated_gpus": self.gpu_count if self.gpu_rate else None,
             "gpu_hourly_rate_usd": float(self.gpu_rate) if self.gpu_rate else None,
-            "gpu_hours": elapsed / 3600 if self.gpu_rate else None,
+            "gpu_hours": elapsed * self.gpu_count / 3600 if self.gpu_rate else None,
             "gpu_cost_usd": float(gpu),
             "total_cost_usd": float(total),
-            "remaining_usd": float(max(ZERO, self.limit-total)),
-            "overshoot_usd": float(max(ZERO, total-self.limit)),
+            "remaining_usd": float(max(ZERO, self.limit-spend)),
+            "overshoot_usd": float(max(ZERO, spend-self.limit)),
             "constraint_mode": "joint" if self.cfg.get("seconds") else "cost_only",
             "wall_clock_limit_seconds": int(self.cfg["seconds"]) if self.cfg.get("seconds") else None,
             "started_epoch": self.epoch,
@@ -367,8 +381,8 @@ class Ledger:
             "inflight_usage_uncertain": self.interrupted or self.inflight_usage_unreconciled,
             "inflight_usage_unreconciled": self.inflight_usage_unreconciled,
             "native_api_cost_reconciled": self.native_reconciled,  # legacy name: token reconciliation only
-            "budget_valid": self.complete and total <= self.limit and self.reason in ("api_budget", "total_budget", "time_limit", "agent_exit"),
-            "cost_basis": "estimated list-price-equivalent plus allocated GPU time (total mode); not provider-billed cost",
+            "budget_valid": self.complete and spend <= self.limit and self.reason in ("api_budget", "total_budget", "time_limit", "agent_exit"),
+            "cost_basis": "reference token cost; allocated GPU time counts against total mode only",
             "detail": self.detail,
         }
         tmp = self.report.with_suffix(".tmp")
@@ -903,7 +917,7 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
             raise AccountingError("pre-existing Codex session in new budget trial")
         deadline = ledger.start + int(cfg["seconds"]) if cfg.get("seconds") else None
         while True:
-            if ledger.total_cost() >= ledger.threshold:
+            if ledger.budget_spend() >= ledger.threshold:
                 reason, complete = ledger.budget_reason, ledger.turn > 0
                 break
             if deadline is not None and time.monotonic() >= deadline:
@@ -926,7 +940,7 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
             while proc.poll() is None:
                 meter.poll()
                 ledger.checkpoint()
-                if ledger.total_cost() >= ledger.threshold:
+                if ledger.budget_spend() >= ledger.threshold:
                     cutoff = ledger.budget_reason
                     break
                 if deadline is not None and time.monotonic() >= deadline:
@@ -952,7 +966,7 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
             else:
                 meter.finish(interrupted=bool(cutoff))
                 native_stop = False
-            if native_stop or ledger.total_cost() >= ledger.threshold:
+            if native_stop or ledger.budget_spend() >= ledger.threshold:
                 reason, complete = ledger.budget_reason, True
                 break
             if cutoff:
@@ -991,8 +1005,8 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
             ledger.write()
         for sig, handler in previous.items():
             signal.signal(sig, handler)
-    print(f"[budget] {reason}: ${ledger.total_cost()} / ${ledger.limit}", flush=True)
-    return 0 if complete and ledger.total_cost() <= ledger.limit else 1
+    print(f"[budget] {reason}: ${ledger.budget_spend()} / ${ledger.limit}", flush=True)
+    return 0 if complete and ledger.budget_spend() <= ledger.limit else 1
 
 
 def main():

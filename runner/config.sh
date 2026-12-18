@@ -3,6 +3,14 @@ HARNESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HARNESS_DIR/.." && pwd)"
 : "${EVAL_ROOT:?Set EVAL_ROOT to a large, persistent, writable directory (trials, results, data env files)}"
 TASKS_DIR="${TASKS_DIR:-$REPO_ROOT/tasks}"
+if [ -n "${COMPUTE_CONFIG:-}" ]; then
+  compute_values=$(python3 "$HARNESS_DIR/compute.py" "$COMPUTE_CONFIG") || exit 1
+  read -r GPU_TYPE GPUS compute_rate <<< "$compute_values"
+  if [ -n "${API_BUDGET_USD:-}${TOTAL_BUDGET_USD:-}" ]; then GPU_HOURLY_RATE_USD=$compute_rate; fi
+fi
+GPUS="${GPUS:-1}"
+GPU_TYPE="${GPU_TYPE:-H100}"
+export GPUS GPU_TYPE
 RUNNER_IMAGE="${RUNNER_IMAGE:-harbor-runner:0.23.0-bx}"
 # sudo resets the environment; keep the credentials that are forwarded by name (-e NAME).
 DOCKER="${DOCKER:-sudo -n --preserve-env=GEMINI_API_KEY,GOOGLE_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,ANTHROPIC_API_KEY,HF_TOKEN,TORCH_CUDA_INDEX docker}"

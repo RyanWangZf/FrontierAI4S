@@ -22,7 +22,7 @@ data_env="${DATA_ENV_FILE:-$ENVS_DIR/$task.env}"
 agent_values=$(agent_args); auth_values=$(agent_env)
 mapfile -t agent <<< "$agent_values"; mapfile -t auth <<< "$auth_values"
 resources=()
-if [ "${GPUS:-task}" != task ]; then resources+=(--override-gpus "$GPUS"); cap=(-e "HARBOR_GPU_CAP=$GPUS"); else cap=(); fi
+if [ "${GPUS:-task}" != task ]; then resources+=(--override-gpus "$GPUS"); cap=(-e "HARBOR_GPU_COUNT=$GPUS"); else cap=(); fi
 [ -n "${AGENT_CPUS:-}" ] && resources+=(--override-cpus "$AGENT_CPUS")
 [ -n "${AGENT_MEMORY_MB:-}" ] && resources+=(--override-memory-mb "$AGENT_MEMORY_MB")
 options=(); agent_timeout=$research_seconds; launcher=(harbor); timeout_args=()
@@ -40,9 +40,11 @@ if budget_enabled; then
   else
     auth_mode=oauth
   fi
+  gpu_rate=$GPU_HOURLY_RATE_USD
+  if [ -n "$TOTAL_BUDGET_USD" ]; then gpu_rate=${gpu_rate:-2.50}; fi
   options+=(-e "HARBOR_API_BUDGET_USD=$API_BUDGET_USD" -e "HARBOR_API_BUDGET_HEADROOM_USD=$API_BUDGET_HEADROOM_USD"
     -e "HARBOR_TOTAL_BUDGET_USD=$TOTAL_BUDGET_USD" -e "HARBOR_TOTAL_BUDGET_HEADROOM_USD=$TOTAL_BUDGET_HEADROOM_USD"
-    -e "HARBOR_GPU_HOURLY_RATE_USD=${GPU_HOURLY_RATE_USD:-2.50}"
+    -e "HARBOR_GPU_HOURLY_RATE_USD=$gpu_rate"
     -e "HARBOR_BUDGET_GPUS=${GPUS:-task}" -e "HARBOR_BUDGET_SECONDS=$research_seconds" -e "HARBOR_BUDGET_MODEL=$(budget_model)"
     -e "HARBOR_BUDGET_TRIAL=$name" -e "HARBOR_BUDGET_AUTH_MODE=$auth_mode")
 fi
@@ -56,7 +58,7 @@ fi
 budget_enabled || timeout_args=(--agent-timeout "$agent_timeout")
 mkdir -p "$EVAL_ROOT/trials" "$EVAL_ROOT/research/$name"
 $DOCKER run --rm --name "run-$name" $(runner_mounts) -w "$EVAL_ROOT" \
-  -e PYTHONPATH="$HARNESS_DIR" -e HARBOR_GPU_DEVICE_IDS="${GPU_IDS:-}" "${cap[@]}" -e HARBOR_SKIP_VERIFIER=1 -e HARBOR_BUILD_NETWORK="${HARBOR_BUILD_NETWORK:-}" \
+  -e PYTHONPATH="$HARNESS_DIR" -e HARBOR_GPU_DEVICE_IDS="${GPU_IDS:-}" "${cap[@]}" -e "HARBOR_GPU_TYPE=$GPU_TYPE" -e HARBOR_SKIP_VERIFIER=1 -e HARBOR_BUILD_NETWORK="${HARBOR_BUILD_NETWORK:-}" \
   "${auth[@]}" "${options[@]}" -e TASK_RESEARCH_DIR="$EVAL_ROOT/research/$name" --env-file "$data_env" \
   "$RUNNER_IMAGE" "${launcher[@]}" trial start -p "$TASKS_DIR/$task" "${agent[@]}" \
   --env harbor_ext.local_gpu_docker:LocalGpuDockerEnvironment "${resources[@]}" \

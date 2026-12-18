@@ -48,6 +48,8 @@ Then `runner/selftest.sh`.
 
 ## Running
 
+See [compute profiles](COMPUTE.md) for the default one-H100 setup and custom GPU allocations.
+
 ### Cost-budget-constrained research (optional)
 
 The existing time-only setup is unchanged. For the recommended $200 experiment,
@@ -63,7 +65,7 @@ AGENT_KIND=antigravity AGY_MODEL=google/gemini-4-neon TOTAL_BUDGET_USD=200 GPUS=
 rate, not a live cloud quote. All elapsed research time counts, including idle,
 CPU work and waiting for the LLM. Setup outside the budget supervisor, data
 preparation and independent verification are excluded. Supply a physical H100;
-the runner requires GPUS=1 but does not validate the GPU's SKU. For an API-only
+total mode requires GPUS=1. The runner checks the container GPU model. For an API-only
 ablation use `API_BUDGET_USD=200` instead (not both).
 
 Set `HOURS=48` as well only if a wall-clock limit is desired; the first constraint
@@ -114,13 +116,11 @@ AGENT_KIND=codex HOURS=24 runner/run.sh genome-sequence-to-function
 AGENT_KIND=claude-code HOURS=48 runner/run.sh single-cell-perturbation-prediction
 ```
 
-- **Resources.** By default a session gets the task's `task.toml` resources: GPUs, CPUs, memory. `GPUS`,
-  `AGENT_CPUS` and `AGENT_MEMORY_MB` override them: `GPUS=1 GPU_IDS=3 AGENT_CPUS=22 AGENT_MEMORY_MB=229376` runs a
-  one-GPU session on GPU 3 (the setting of the published runs). Give each parallel session its own `GPU_IDS`;
-  without it every one-GPU session gets GPU 0.
-  - Scoring always uses the task's verifier resources, up to eight GPUs. They are taken from `VERIFY_GPU_IDS`
-    (default `GPU_IDS`; empty: all GPUs). With `GPU_IDS=3`, a task whose verifier needs eight GPUs fails to
-    score (`task needs 8 GPU(s)` in `verify.log`) unless `VERIFY_GPU_IDS` lists eight.
+- **Resources.** All research and verifier environments default to one H100. The shell
+  entry points accept `GPUS`, `GPU_TYPE` and `GPU_IDS`. Set `VERIFY_GPU_IDS` to select
+  different devices for scoring. CPU and memory defaults come from the task.
+  The runner applies explicit GPU IDs to GPU-enabled sidecars too. Use Docker Compose
+  with support for `!override` and `!reset`. Each parallel run needs its own devices.
   - Verifications take a lock and run one at a time. Point `VERIFY_GPU_IDS` at GPUs that no session is using,
     or score after the sessions end (`run_verify.sh`, `score_snapshots.sh`).
 - **Results** go to `$EVAL_ROOT/results/NAME/`:
