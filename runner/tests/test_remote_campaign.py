@@ -1,0 +1,147 @@
+"""Run the agent protocol through real rsync and fake Slurm programs."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(HERE))
+from campaign import core, batch, remote, compute_worker
+import test_slurm as fixtures
+
+
+class RemoteTests(unittest.TestCase):
+    def tool(self, name, code):
+        fixtures.SlurmTests.tool(self, name, 'MOCK=$(dirname "$0")\n' + code)
+
+    def setUp(self):
+        fixtures.SlurmTests.setUp(self)
+        self.cfg = json.loads((HERE / "campaign/campaign.json").read_text())
+        self.cfg["compute"].update(backend="remote-slurm", max_gpus=2)
+        self.row = batch.queue(self.cfg, "first")[0]
+        self.config["tasks"] = {self.row["task"]: {"image": "/images/test.sqsh", "data": "/data/dev"}}
+        self.path.write_text(json.dumps(self.config))
+        patcher = patch.dict(os.environ, dict(self.env, REMOTE_SLURM_CONFIG=str(self.path),
+                                             REMOTE_SLURM_CAMPAIGN="", AGY_BIN=sys.executable))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.site = remote.scoped(self.row, self.base, "trial-test")
+        self.site["local_workspace"] = str(self.local)
+        self.tool("srun", '''
+for arg in "$@"; do
+    case "$arg" in
+        --chdir=*) cd "${arg#*=}" ;;
+        --job-name=*) name=${arg#*=} ;;
+        --gres=gpu:*) count=${arg##*:} ;;
+        --output=*) log=${arg#*=} ;;
+    esac
+done
+echo "42|$name|RUNNING|1|cpu=1,gres/gpu=$count|gpu:$count|node7" >> "$MOCK/queue"
+bash "$(dirname "$log")/run.sh" > "$log"
+''')
+
+    def test_plan_and_limits(self):
+        self.assertEqual(self.row["max_gpus"], 2)
+        self.assertEqual(self.row["verifier_gpus"], 1)
+        env = core.environment(self.row, self.base, "7")
+        self.assertEqual((env["GPUS"], env["GPU_IDS"], env["GPU_HOURLY_RATE_USD"]), ("0", "", ""))
+        self.assertNotIn("REMOTE_SLURM_CONFIG", (HERE / "run_trial.sh").read_text())
+        with self.assertRaisesRegex(ValueError, "exceeds default"):
+            remote.site(dict(self.row, max_gpus=64))
+        self.cfg["compute"]["max_gpus"] = 0
+        with self.assertRaises(ValueError):
+            core.plan(self.cfg)
+
+    def test_bound_cli(self):
+        with remote.bridge(self.site) as (public, path):
+            def client(*args, ok=True):
+                cmd = [sys.executable, "-c", "import sys; from campaign.remote_client import main; "
+                       "sys.exit(main(sys.argv[2:], sys.argv[1]))", public / "socket", *args]
+                proc = subprocess.run(cmd, cwd=self.base, env=dict(os.environ, PYTHONPATH=str(HERE)),
+                                      text=True, capture_output=True, timeout=15)
+                self.assertEqual(proc.returncode == 0, ok, (args, proc.stdout, proc.stderr))
+                if ok:
+                    return json.loads(proc.stdout)
+            for args in (["start-campaign", "bad", "--max-gpus", "64"],
+                         ["end-campaign", "other"], ["status", "--campaign", "other"],
+                         ["--config", str(self.path), "status"], ["sync", "--workspace", "/"],
+                         ["submit", "test", "../x"], ["submit", "test", "trial.sh", "--gpus", "3"]):
+                client(*args, ok=False)
+            self.assertFalse(list(self.root.glob("fa-*")))
+            self.script.write_text('echo ready; echo 42 > "$OUTPUT_DIR/result"\n')
+            job = client("submit", "test", "trial.sh", "--gpus", "2")
+            self.assertEqual(job["id"], "42")
+            work = Path(job["directory"])
+            self.assertEqual((work / "worker.py").read_bytes(), (HERE / "campaign/compute_worker.py").read_bytes())
+            step = compute_worker.step(work, self.site["compute_container"], 2, "H100", [])
+            self.assertIn("--container-image=/images/test.sqsh", step)
+            self.assertIn("--no-container-mount-home", step)
+            self.assertIn("--export=HOME,NVIDIA_VISIBLE_DEVICES,NVIDIA_DRIVER_CAPABILITIES", step)
+            self.assertEqual(client("status")["gpus"], 2)
+            client("submit", "over", "trial.sh", ok=False)
+            self.assertEqual(client("logs", "42")["tail"], "ready\n")
+            client("pull", "result", "--job", "42")
+            self.assertEqual((self.base / "result").read_text(), "42\n")
+            with remote.bridge(dict(self.site, trial_scope="second", workspace_id="second")) as (_, other):
+                self.assertEqual(remote.inspect(other)["active"], [])
+                self.assertNotEqual(remote.invoke(other, ["logs", "42"])["code"], 0)
+            self.queue.write_text("")
+            self.tool("sacct", f'''
+case "$*" in
+    *ElapsedRaw*) echo '42|{job["name"]}|1800|cpu=2,gres/gpu=2|COMPLETED' ;;
+    *) echo '42|{job["name"]}|COMPLETED' ;;
+esac
+''')
+            usage = remote.record_usage(self.base, self.row, path)
+            self.assertTrue(usage["usage_complete"])
+            self.assertEqual((usage["gpu_hours"], usage["gpu_cost_usd"]), (1, 2.5))
+
+    def test_cpu_agent_setup(self):
+        target = self.base / "trial"
+        remote.task_files(self.row, target, self.local, self.base / "client", self.site)
+        prompt = (target / "instruction.md").read_text()
+        self.assertIn("remote-slurm submit", prompt)
+        self.assertIn("2 concurrent GPUs", prompt)
+        self.assertIn("Decode logical errors", prompt)
+        compose = json.loads((target / "environment/docker-compose.yaml").read_text())
+        mounts = compose["services"]["main"]["volumes"]
+        self.assertEqual([v["target"] for v in mounts if not v["read_only"]], ["/workspace/research"])
+        self.assertNotIn(str(self.path), json.dumps(mounts))
+        self.assertNotIn("gpus", (target / "task.toml").read_text())
+    def test_campaign_launch_routes_to_cpu_agent(self):
+        docker = self.base / "docker"
+        docker.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        docker.chmod(0o755)
+        real = subprocess.run
+        def simulate(cmd, **kwargs):
+            if cmd[0] != HERE / "run.sh":
+                return real(cmd, **kwargs)
+            env = kwargs["env"]
+            task = Path(env["FRONTIER_RESEARCH_TASK"])
+            cmd = [HERE / "run_trial.sh", self.row["name"], self.row["task"]]
+            result = real(cmd, env=env, check=True, capture_output=True, text=True)
+            args = result.stdout.splitlines()
+            self.assertEqual(args[args.index("-p")+1], str(task))
+            self.assertIn("HARBOR_GPU_COUNT=0", args)
+            self.assertIn("HARBOR_GPU_HOURLY_RATE_USD=", args)
+            self.assertNotIn(str(self.path), args)
+            self.assertNotIn("test-key", args)
+            (self.base / "results" / self.row["name"]).mkdir(parents=True)
+        with patch.dict(os.environ, DOCKER=str(docker), GEMINI_API_KEY="test-key"), \
+             patch.object(subprocess, "run", side_effect=simulate):
+            env = core.environment(self.row, self.base, "0")
+            core.run_trial(self.row, env)
+            out = self.base / "results" / self.row["name"]
+            usage = json.loads((out / "remote-usage.json").read_text())
+            self.assertTrue(usage["usage_complete"])
+            self.assertEqual(usage["gpu_hours"], 0)
+            with self.assertRaisesRegex(ValueError, "existing remote trial"):
+                core.run_trial(self.row, env)
+
+    def test_allocated_uuid(self):
+        with patch.dict(os.environ, SLURM_STEP_GPUS="5"), patch.object(
+                subprocess, "check_output", return_value="0, GPU-abcd\n"):
+            self.assertEqual(compute_worker.devices(1), "GPU-abcd")

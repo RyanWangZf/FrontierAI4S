@@ -1,5 +1,7 @@
 # Run a campaign on a local GPU machine
 
+For an agent running locally without GPUs, see [on-demand remote GPU experiments](REMOTE.md).
+
 Use Python 3.11+ from the repository root. Follow the [Docker setup](../README.md#docker-setup)
 to build the Harbor image, configure the agent CLIs and prepare the task data.
 Set `EVAL_ROOT` to a persistent absolute path. The runner uses the local NVIDIA

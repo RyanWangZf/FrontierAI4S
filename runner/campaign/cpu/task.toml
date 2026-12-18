@@ -1,0 +1,24 @@
+schema_version = "1.3"
+artifacts = ["/workspace/submission"]
+
+[task]
+name = "frontierai4s/TASK_NAME"
+version = "0.1.0"
+description = "CPU research client for remote experiments."
+
+[agent]
+timeout_sec = 172800.0
+
+[environment]
+network_mode = "no-network"
+cpus = 2
+memory_mb = 4096
+
+[verifier]
+environment_mode = "separate"
+timeout_sec = 300.0
+
+[verifier.environment]
+network_mode = "no-network"
+cpus = 1
+memory_mb = 2048

@@ -1,0 +1,93 @@
+# Local agents with on-demand remote GPUs
+
+This experimental branch combines the local campaign runner with the
+[remote-slurm CLI](../SLURM.md). Select `compute.backend = "remote-slurm"`
+in a campaign copy. Omitting the backend keeps the fixed local GPU workflow.
+
+## What runs where
+
+The local Harbor research container uses two CPUs, 4 GiB of RAM and no GPU.
+It receives the original task instructions plus a [short command guide](remote_prompt.md).
+The public task environment is mounted read-only at `/workspace/starter`.
+The agent writes experiments under `/workspace/research` and publishes
+replayable submissions under `/workspace/submission`. Regular automatic
+submission capture, inference metering and the original deferred verifier
+are retained. Scoring still needs a separately prepared GPU host.
+
+The agent calls a limited CLI over a per-trial Unix socket. Only the host
+has SSH access. The host fixes the configuration, workspace, campaign ID
+and limits. The container cannot start or end campaigns, select other
+workspaces, see other trials' job records or choose host output paths.
+Every trial gets a unique remote directory. Sync updates shared code within
+a trial, so use separate subdirectories for concurrent code revisions.
+
+The host submits one node per request. A trusted compute worker resolves
+the allocated GPU UUIDs and starts an overlapping Pyxis step within that
+allocation. It checks CUDA device count and type before executing the script.
+Only the research directory, job script, worker, output, cache, temporary
+storage and optional development data are explicitly mounted. The image
+must support Python 3, bash, CUDA and running without its entrypoint. Verify
+site mount policies and egress restrictions before running autonomous agents.
+Do not use images containing verifier data or credentials.
+
+## Configure the host
+
+Follow the [runner setup](../README.md#docker-setup) for Docker, Harbor and
+the chosen local model CLI. Set an absolute persistent `EVAL_ROOT`.
+Install rsync and configure SSH as in the remote-slurm guide. Use the same
+external site file and shared admission root for all launchers. Add a
+`tasks` object mapping each selected task to an operator-reviewed SquashFS
+image and optionally a prepared development-only directory. Both are
+absolute paths on the cluster. For example, extend the site JSON with
+
+```json
+{
+  "tasks": {
+    "surface-code-decoding": {
+      "image": "/shared/images/surface-code.sqsh",
+      "data": "/shared/development/surface-code"
+    }
+  }
+}
+```
+
+The data directory is mounted read-only at `/workspace/data`. Neither the
+image nor datasets are uploaded by the runner. The default site file is
+the same as the standalone CLI. Set `REMOTE_SLURM_CONFIG` to select another
+file. Never place machine-specific values in the campaign template.
+
+## Try a single trial
+
+[remote.json](remote.json) selects a one-GPU ceiling and a $1 inference
+allowance for an initial trial. The `gpus` field selects verifier hardware.
+The `max_gpus` field limits concurrent remote experiments, including queued
+jobs, within the shared site limits. For higher tiers use a fresh campaign
+name, obtain operator confirmation using the standalone `start-campaign`
+command, and export its unique ID as `REMOTE_SLURM_CAMPAIGN` before launching.
+Close the approval with `end-campaign` after the run. An agent cannot grant
+itself this exception.
+
+```bash
+cfg=runner/campaign/remote.json
+trial=remote-smoke-neon-surface-code-decoding
+python3 runner/campaign plan --config "$cfg"
+python3 runner/campaign check --config "$cfg" --run "$trial"
+# The next command can spend API budget and allocate GPUs.
+python3 runner/campaign run --config "$cfg" --run "$trial"
+python3 runner/campaign status --config "$cfg" --run "$trial" --refresh
+```
+
+`plan` is offline. `check` verifies the local model setup, Docker runner
+image, remote task paths and admission status without submitting a job.
+The existing [batch commands](README.md) accept the same configuration
+after filling in the other providers. Neither path preallocates a GPU.
+
+The model decides when to submit jobs and when to resume from checkpoints.
+A job can run for at most four hours. There is no automatic resubmission or
+cancellation. Exit from the agent does not terminate remote jobs. The API
+budget and remote GPU costs are independent. See `budget.json` for inference
+and `remote-usage.json` in the same trial results directory for GPU usage.
+GPU-hours use completed allocation rows from sacct (elapsed seconds times
+allocated GPUs). Job steps are excluded. If `usage_complete` is false,
+the numbers are partial. Refresh after outstanding jobs finish and accounting
+catches up. Keep the same site registry for reporting.

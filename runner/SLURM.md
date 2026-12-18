@@ -1,9 +1,8 @@
 # remote-slurm GPU requests for trusted host agents
 
-A host agent with Python 3 and existing SSH access can submit a reviewed Bash
-script to one compute node. This CLI runs independently of Harbor. It does
-not expose cluster access to task containers or add Slurm usage to the
-Docker runner's cost budget. Use scheduler quotas for untrusted callers.
+The standalone CLI submits reviewed scripts from a trusted host. The experimental
+[remote campaign backend](campaign/REMOTE.md) also exposes a trial-scoped subset
+to CPU research containers. Use scheduler quotas for untrusted callers.
 A user with shell access can bypass a client-side limit.
 
 ## Install the CLI

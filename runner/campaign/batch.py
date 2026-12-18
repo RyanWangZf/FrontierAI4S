@@ -1,4 +1,4 @@
-"""Plan a comparison and run trials sequentially on a local Docker GPU host."""
+"""Plan and run trials sequentially from a local Docker host."""
 import argparse
 import csv
 from decimal import Decimal
@@ -44,7 +44,8 @@ def queue(config, batch):
 
 def summary(rows):
     cap = Decimal(rows[0]["inference_usd"])
-    return dict(runs=len(rows), tracks=len({r["task"] for r in rows}), gpus_per_run=rows[0]["gpus"], gpu_type=rows[0]["gpu_type"],
+    return dict(runs=len(rows), tracks=len({r["task"] for r in rows}), backend=rows[0].get("backend", "local"),
+                max_gpus=rows[0].get("max_gpus"), gpus_per_run=0 if rows[0].get("backend") else rows[0]["gpus"], gpu_type=rows[0]["gpu_type"],
                 inference_usd_per_run=str(cap), total_inference_usd=str(cap * len(rows)),
                 per_agent_usd={a: str(cap * sum(r["agent"] == a for r in rows)) for a in core.AGENTS})
 
@@ -53,7 +54,7 @@ def write_plan(rows, folder):
     folder.mkdir(parents=True, exist_ok=True)
     # The planning files contain no credentials and do not freeze a live campaign.
     fields = ("index", "batch", "name", "agent", "harness", "model", "reasoning", "task",
-              "task_version", "gpus", "gpu_type", "inference_usd", "gpu_hourly_usd",
+              "task_version", "backend", "max_gpus", "gpus", "gpu_type", "inference_usd", "gpu_hourly_usd",
               "verifier_gpus", "verifier_gpu_type", "verifier_timeout_seconds", "scoring")
     with (folder / "runs.tsv").open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore", delimiter="\t")
@@ -82,6 +83,14 @@ def blockers(rows, root):
         errors.append("set an absolute --root or EVAL_ROOT to check prepared data")
     else:
         envs = Path(os.environ.get("ENVS_DIR") or root / "envs")
+        if rows[0].get("backend") == "remote-slurm":
+            from . import remote
+            for row in {r["task"]: r for r in rows}.values():
+                try:
+                    remote.site(row)
+                except (ValueError, OSError, KeyError) as exc:
+                    errors.append(str(exc))
+            return errors
         for task in sorted({r["task"] for r in rows}):
             path = envs / (task + ".env")
             if not path.is_file() or not os.access(path, os.R_OK):
@@ -110,7 +119,8 @@ def launch(args, config, rows):
         if not pending:
             core.freeze(root, config, core.plan(config), create=False)
             return
-        core.check_gpu(args.gpu, pending[0]["gpu_type"], pending[0]["gpus"])
+        if pending[0].get("backend") != "remote-slurm":
+            core.check_gpu(args.gpu, pending[0]["gpu_type"], pending[0]["gpus"])
         # Check every selected provider before spending on the first one.
         for row in {r["agent"]: r for r in pending}.values():
             core.preflight(row, root, args.gpu)

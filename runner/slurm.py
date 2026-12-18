@@ -14,6 +14,8 @@ from slurm_workspace import SSH, lock_workspace, sync, workspace
 
 
 def remote(host, data, destination=None):
+    if data["config"].get("trial_scope") and data["action"] == "submit":
+        data["worker"] = (Path(__file__).resolve().parent / "campaign/compute_worker.py").read_text()
     controller = Path(__file__).resolve().with_name("slurm_controller.py").read_text()
     source = controller + f"\nmain({data!r})\n"
     result = subprocess.run([*SSH, host, "python3 -"], input=source, text=True,
@@ -25,7 +27,7 @@ def remote(host, data, destination=None):
             content = base64.b64decode(json.loads(result.stdout)["content"], validate=True)
             with destination.open("xb") as output:
                 output.write(content)
-            print(json.dumps({"file": str(destination), "bytes": len(content)}))
+            print(json.dumps({"file": str(destination), "filename": Path(data["path"]).name, "bytes": len(content)}))
     return result.returncode
 
 
@@ -104,31 +106,38 @@ def request(args, config):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    bound = os.environ.get("FRONTIER_TRIAL_SITE")
+    parser = argparse.ArgumentParser(prog="remote-slurm", description=__doc__, allow_abbrev=False)
     default = Path(os.getenv("XDG_CONFIG_HOME", Path.home() / ".config")) / "frontierai4s/slurm.json"
-    parser.add_argument("--config", type=Path, default=default)
+    if not bound:
+        parser.add_argument("--config", type=Path, default=default)
     commands = parser.add_subparsers(dest="action", required=True)
-    start = commands.add_parser("start-campaign")
-    start.add_argument("name")
-    start.add_argument("--max-gpus", type=int, required=True)
-    commands.add_parser("end-campaign").add_argument("campaign")
-    commands.add_parser("status").add_argument("--campaign")
+    status = commands.add_parser("status")
+    if not bound:
+        start = commands.add_parser("start-campaign")
+        start.add_argument("name")
+        start.add_argument("--max-gpus", type=int, required=True)
+        commands.add_parser("end-campaign").add_argument("campaign")
+        status.add_argument("--campaign")
     logs = commands.add_parser("logs")
     logs.add_argument("job")
     logs.add_argument("--stream", choices=["stdout", "stderr", "srun"], default="stdout")
     for command in ("sync", "plan", "submit", "pull"):
         sub = commands.add_parser(command)
-        sub.add_argument("--workspace", type=Path, help="local code directory (default: current directory)")
-        sub.add_argument("--workspace-id", help="stable name under the remote workspace root")
+        if not bound:
+            sub.add_argument("--workspace", type=Path, help="local code directory (default: current directory)")
+            sub.add_argument("--workspace-id", help="stable name under the remote workspace root")
         if command == "pull":
             sub.add_argument("path", type=Path)
             sub.add_argument("--job", help="read from this job's OUTPUT_DIR")
-            sub.add_argument("--dest", type=Path)
+            if not bound:
+                sub.add_argument("--dest", type=Path)
             continue
         if command == "sync":
             continue
         sub.add_argument("--no-sync", action="store_true", help="use existing remote files")
-        sub.add_argument("--campaign")
+        if not bound:
+            sub.add_argument("--campaign")
         sub.add_argument("experiment")
         sub.add_argument("script", type=Path)
         sub.add_argument("--gpus", type=int, default=1)
@@ -136,7 +145,18 @@ def main():
         sub.add_argument("script_args", nargs="*")
     args = parser.parse_args()
     try:
-        return request(args, json.loads(args.config.read_text()))
+        if bound:
+            args.config = Path(bound)
+            args.workspace = args.workspace_id = None
+            args.dest = None
+        config = json.loads(args.config.read_text())
+        if bound:
+            args.campaign = config.get("approved_campaign")
+            if args.action == "pull":
+                args.dest = Path(os.environ["FRONTIER_PULL_FILE"])
+            if args.action in ("plan", "submit") and args.script.is_absolute():
+                raise ValueError("use a script relative to the research directory")
+        return request(args, config)
     except subprocess.CalledProcessError as exc:
         parser.error(f"workspace sync failed (exit {exc.returncode}), no job submitted")
     except (ValueError, KeyError, TypeError, OSError) as exc:

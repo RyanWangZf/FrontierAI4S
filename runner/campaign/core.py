@@ -27,7 +27,18 @@ def plan(config):
     if set(config["agents"]) != set(AGENTS):
         raise ValueError("expected neon, kimi, glm and deepseek")
     cap = budget.decimal(config["inference_usd"], "inference_usd")
-    compute = compute_profile(config)
+    profile = dict(config.get("compute", {}))
+    backend = profile.pop("backend", "local")
+    if backend == "remote-slurm":
+        limit = profile.pop("max_gpus", None)
+        if type(limit) is not int or limit < 1:
+            raise ValueError("remote-slurm needs a positive max_gpus")
+        # The original profile continues to select verifier hardware.
+        compute = dict(compute_profile(dict(config, compute=profile)), backend=backend, max_gpus=limit)
+    elif backend == "local":
+        compute = compute_profile(dict(config, compute=profile) if "compute" in config else config)
+    else:
+        raise ValueError("unknown compute backend")
     tracks = sorted(p.parent.name for p in TASKS.glob("*/task.toml"))
     if len(tracks) != 20:
         raise ValueError("expected exactly 20 tracks")
@@ -71,6 +82,8 @@ def environment(row, root, gpu):
                API_BUDGET_USD=row["inference_usd"], GPU_HOURLY_RATE_USD=row["gpu_hourly_usd"],
                GPUS=str(row["gpus"]), GPU_TYPE=row["gpu_type"], GPU_IDS=gpu, GRACE_SECONDS="0", DEFER_SCORING="1",
                HARBOR_BUDGET_REASONING=row["reasoning"])
+    if row.get("backend") == "remote-slurm":
+        env.update(GPUS="0", GPU_IDS="", GPU_HOURLY_RATE_USD="")
     effort = "" if row["reasoning"] == "default" else row["reasoning"]
     if profile:
         key = row["agent"].upper() + "_API_KEY"
@@ -92,7 +105,10 @@ def environment(row, root, gpu):
 def preflight(row, root, gpu):
     env = environment(row, root, gpu)
     data = Path(env.get("ENVS_DIR") or root / "envs") / (row["task"] + ".env")
-    if not data.is_file():
+    if row.get("backend") == "remote-slurm":
+        from . import remote
+        remote.preflight(row, root)
+    elif not data.is_file():
         raise ValueError(f"missing prepared data env {data}")
     subprocess.run(["bash", "-ec", '''
         source "$1/config.sh"
@@ -144,6 +160,9 @@ def score(row, root, policy="all", gpu=None):
 
 
 def run_trial(row, env):
+    if row.get("backend") == "remote-slurm":
+        from . import remote
+        return remote.run(row, env)
     subprocess.run([HERE / "run.sh", row["task"], row["name"]], env=env, check=True)
 
 
@@ -156,7 +175,10 @@ def main():
     parser.add_argument("--run", help="exact name from plan")
     parser.add_argument("--policy", choices=("all", "final"), default="all")
     parser.add_argument("--gpu", help="physical GPU indices, comma separated (default 0)")
+    parser.add_argument("--refresh", action="store_true", help="refresh remote job usage on status")
     args = parser.parse_args()
+    if args.refresh and args.action != "status":
+        parser.error("--refresh only applies to status")
     config = json.loads(args.config.read_text())
     rows = plan(config)
     if args.action == "plan":
@@ -176,7 +198,17 @@ def main():
             if not ledger.exists():
                 ledger = root / "trials" / row["name"] / "agent" / "budget.json"
             data = json.loads(ledger.read_text()) if ledger.exists() else {}
-            print(json.dumps(dict(name=row["name"], started=out.exists(), gpu_type=row["gpu_type"], gpus=row["gpus"],
+            if row.get("backend") == "remote-slurm":
+                from . import remote
+                usage = out / "remote-usage.json"
+                if args.refresh and (out / "remote-scope").exists():
+                    freeze(root, config, rows, create=False)
+                    remote.refresh(row, root)
+                info = json.loads(usage.read_text()) if usage.exists() else {}
+                data.update({k: info.get(k) for k in ("gpu_hours", "gpu_cost_usd", "usage_complete")})
+            print(json.dumps(dict(name=row["name"], started=out.exists(), gpu_type=row["gpu_type"],
+                                  backend=row.get("backend", "local"), max_gpus=row.get("max_gpus"),
+                                  gpus=0 if row.get("backend") else row["gpus"], usage_complete=data.get("usage_complete"),
                                   scored=(out / "reward.json").is_file(),
                                   **{k: data.get(k) for k in ("budget_valid", "stop_reason", "api_cost_usd",
                                                               "gpu_hours", "gpu_cost_usd")})))
@@ -186,11 +218,12 @@ def main():
         score(selected[0], root, args.policy, args.gpu)
         return
     args.gpu = args.gpu or os.getenv("GPU_IDS") or "0"
-    print("Research GPU:", check_gpu(args.gpu, selected[0]["gpu_type"], selected[0]["gpus"]))
+    if selected[0].get("backend") != "remote-slurm":
+        print("Research GPU:", check_gpu(args.gpu, selected[0]["gpu_type"], selected[0]["gpus"]))
     for row in selected:
         env = preflight(row, root, args.gpu)
         if args.action == "run":
             freeze(root, config, rows)
             run_trial(row, env)
     if args.action == "check":
-        print(f"Checked {len(selected)} runs offline")
+        print(f"Checked {len(selected)} runs")

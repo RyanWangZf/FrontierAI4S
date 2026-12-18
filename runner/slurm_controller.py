@@ -77,7 +77,14 @@ def reconcile(root, config):
             blocked.append(f"unconfirmed allocation {name}")
     finished = sorted((j for j in records.values() if j["state"] in TERMINAL),
                       key=lambda j: j["created"], reverse=True)
-    return dict(active=list(active.values()), recent=finished[:5], blocked=blocked, nodes=len(active),
+    if config.get("trial_scope"):
+        # Admission always counts the entire registry. Expose only this trial's jobs.
+        scope = config["trial_scope"]
+        visible = [j for j in active.values() if j.get("scope") == scope]
+        recent = [j for j in finished if j.get("scope") == scope]
+    else:
+        visible, recent = list(active.values()), finished[:5]
+    return dict(active=visible, recent=recent, blocked=blocked, nodes=len(active),
                 gpus=sum(j["gpus"] for j in active.values()),
                 max_gpus=config["max_gpus"], max_nodes=config["max_nodes"])
 
@@ -99,7 +106,9 @@ def launch(root, req, name, command, workspace):
         (work / folder).mkdir()
         env[key] = str(work / folder)
     (work / "run.sh").write_bytes(script)
-    job = dict(name=name, campaign=req.get("campaign"), id=None, state="SUBMITTING", gpus=req["gpus"],
+    if req["config"].get("trial_scope"):
+        (work / "worker.py").write_text(req["worker"])
+    job = dict(name=name, scope=req["config"].get("trial_scope"), campaign=req.get("campaign"), id=None, state="SUBMITTING", gpus=req["gpus"],
                created=datetime.datetime.now().isoformat(timespec="seconds"),
                directory=str(work), workspace=str(workspace), command=command)
     save(work / "record.json", job)
@@ -151,6 +160,9 @@ def read_artifact(root, req):
         if len(matches) != 1:
             raise ValueError("unknown or ambiguous job ID")
         base = matches[0]
+        scope = req["config"].get("trial_scope")
+        if scope and json.loads((base / "record.json").read_text()).get("scope") != scope:
+            raise ValueError("job is outside this trial")
         if req["action"] == "pull":
             base = base / "output"
     else:
@@ -172,6 +184,27 @@ def read_artifact(root, req):
         return {"content": base64.b64encode(content).decode()}
 
 
+def usage(report):
+    jobs = report["recent"] + report["active"]
+    known = {j["id"]: j for j in jobs if j["id"] and j["id"].isdecimal()}
+    measured = {}
+    if known:
+        for line in query("sacct", "-X", "-nP", "-j", ",".join(known),
+                          "-o", "JobIDRaw,JobName%64,ElapsedRaw,AllocTRES,State"):
+            jid, name, seconds, resources, state = line.split("|")
+            if jid not in known or name != known[jid]["name"] or not seconds.isdecimal():
+                continue
+            match = re.search(r"(?:^|,)gres/gpu=(\d+)", resources)
+            if match and state.split()[0] in TERMINAL:
+                measured[jid] = int(match[1]) * int(seconds)
+            elif not resources and state.startswith("CANCELLED") and int(seconds) == 0:
+                measured[jid] = 0
+    report["gpu_seconds"] = sum(measured.values())
+    report["usage_complete"] = not report["active"] and len(measured) == len(jobs)
+    for job in jobs:
+        job["gpu_seconds"] = measured.get(job["id"])
+
+
 def run(req):
     config = req["config"]
     for key in ("max_nodes", "max_gpus", "gpus_per_node"):
@@ -180,6 +213,10 @@ def run(req):
     root = Path(config["root"])
     if not root.is_absolute() or not root.parent.is_dir():
         raise ValueError("expected an absolute shared root with an existing parent")
+    if config.get("check_container"):
+        spec = config["compute_container"]
+        if not Path(spec["image"]).is_file() or (spec.get("data") and not Path(spec["data"]).is_dir()):
+            raise ValueError("missing remote task image or development data")
     os.umask(0o077)
     root.mkdir(exist_ok=True)
     os.chdir(root)
@@ -190,9 +227,13 @@ def run(req):
         result = campaign_limits(root, req)
         if result is not None:
             return result
+        if config.get("trial_scope"):
+            config["max_gpus"] = min(config["max_gpus"], config["trial_max_gpus"])
         report = reconcile(root, config)
         report["campaign"] = req.get("campaign")
         if req["action"] == "status":
+            if config.get("trial_scope"):
+                usage(report)
             return report
         if report["nodes"] + 1 > config["max_nodes"] or report["gpus"] + req["gpus"] > config["max_gpus"]:
             report["blocked"].append("GPU or node limit exceeded")
@@ -208,7 +249,14 @@ def run(req):
         for key in ("partition", "account"):
             if config.get(key):
                 command.append("--" + key + "=" + config[key])
-        command.extend(["bash", str(work / "run.sh"), *req["argv"]])
+        if config.get("trial_scope"):
+            if config.get("constraint"):
+                command.append("--constraint=" + config["constraint"])
+            command.extend(["python3", "-I", str(work / "worker.py"), "launch", str(req["gpus"]),
+                            config["trial_gpu_type"], json.dumps(config["compute_container"])])
+        else:
+            command.extend(["bash", str(work / "run.sh")])
+        command.extend(req["argv"])
         if req["action"] == "plan":
             return dict(report, command=command)
         return launch(root, req, name, command, workspace)
