@@ -64,22 +64,82 @@ Closing prevents new requests with that ID and leaves existing jobs counted
 until they finish. Reopening the same name creates a new ID and requires
 fresh confirmation for higher limits.
 
-## Use
+## Sync and submit
+
+Install rsync 3.2.7 or later on both hosts. Run from a dedicated code
+directory. The CLI refuses to sync the home directory or filesystem root.
+Set `local_workspace` in the external config or use `--workspace DIR` to
+override the current directory. Script paths are relative to that directory.
+The remote location is derived from the configured root and a stable hash
+of the resolved local path. Set `workspace_id` in the config or pass
+`--workspace-id NAME` to select a different persistent directory. Use
+distinct IDs for independent agents sharing a checkout.
 
 ```bash
 runner/slurm.py status
-runner/slurm.py plan smoke runner/examples/gpu-smoke.sh --minutes 5
-runner/slurm.py submit smoke runner/examples/gpu-smoke.sh --minutes 5
-runner/slurm.py submit training train.sh --gpus 8 --minutes 230
+runner/slurm.py plan smoke gpu-smoke.sh --workspace runner/examples --minutes 5
+runner/slurm.py submit smoke gpu-smoke.sh --workspace runner/examples --minutes 5
 ```
 
-Only submit transfers the script and starts srun. The default is one GPU
-for 60 minutes. The maximum duration is 240 minutes. Stage dependencies
-on shared storage separately. The launcher copies only the script, sets
-the job working directory, and provides OUTPUT_DIR, TMPDIR, XDG_CACHE_HOME,
-HF_HOME and TORCH_HOME inside it. Keep checkpoints there. For longer runs,
-plan checkpointing before submission and resume only after confirming
-the prior segment has ended.
+`plan` checks admission without uploading files or launching work. `submit`
+first runs incremental sync, then requests one node. A failed sync or a
+missing, ignored or stale entry script prevents submission. Use `sync` once
+and `--no-sync` for a sweep over a fixed version. With `--no-sync` the
+script itself also comes from the remote workspace. The examples below
+assume the CLI is on PATH and the current directory contains train.sh.
+
+```bash
+frontier-slurm sync
+frontier-slurm submit --no-sync --gpus 8 lr1 train.sh 0.001
+frontier-slurm submit --no-sync --gpus 8 lr2 train.sh 0.0001
+frontier-slurm logs 12345 --stream stderr
+frontier-slurm pull results/metrics.json
+frontier-slurm pull metrics.json --job 12345 --dest trial-metrics.json
+```
+
+Only the submitted Bash entry script is copied into the job record.
+The compute process starts in the persistent remote workspace, so relative
+paths such as `python train.py --config configs/train.yaml` work unchanged.
+Later syncs can change imports and configs for queued or running jobs.
+Use a new workspace ID before editing shared dependencies for another run.
+Sync never deletes remote files. Removed or newly ignored files can remain
+on the cluster. Use a fresh ID when a clean directory is needed.
+
+### Transfer limits
+
+Sync checks file contents and only transfers changes. The default per-file
+limit is 8 MiB (`max_file_bytes`). Larger files are skipped. The selected
+code tree must fit within 64 MiB (`max_workspace_bytes`) before transfer.
+Both settings take positive byte counts in the external config. The entry
+script limit is 1 MiB. Stage datasets, dependencies, weights and checkpoints
+on the cluster separately. Keep credentials outside the workspace.
+
+Default exclusions cover hidden files, symlinks, common secret files,
+datasets, caches, virtual environments, outputs, logs and weight formats.
+Add rsync exclusion patterns to `.frontierignore` at the workspace root.
+Blank lines and comments are allowed. Include rules and negation are
+unsupported. Git ignore rules are independent.
+
+```text
+# Keep site-specific files and generated artifacts local
+/private/
+*.local.yaml
+scratch/
+```
+
+`logs` reads the last 64 KiB of stdout, stderr or the srun log.
+`pull` downloads one file under the workspace, or under the job's OUTPUT_DIR
+with `--job`. The same per-file limit applies. Existing local files are
+never overwritten. No automatic downloads run on completion.
+
+### Job lifetime
+
+The default is one GPU for 60 minutes. The maximum is 240 minutes.
+OUTPUT_DIR, TMPDIR, XDG_CACHE_HOME, HF_HOME and TORCH_HOME point to private
+per-job directories. Write independent outputs there or choose distinct
+relative paths under results/. The agent owns checkpointing, checking
+that a prior segment ended and submitting any continuation. The CLI
+never automatically retries or resumes training.
 
 Read JSON on stdout and check the exit code. Each request gets a unique
 directory with run.sh, record.json, srun.log, stdout.log and stderr.log.

@@ -1,5 +1,6 @@
 """Remote Slurm admission and accounting. Invoked by slurm.py over stdin."""
 import base64
+import hashlib
 import datetime
 import fcntl
 import getpass
@@ -81,7 +82,15 @@ def reconcile(root, config):
                 max_gpus=config["max_gpus"], max_nodes=config["max_nodes"])
 
 
-def launch(root, req, name, command):
+def launch(root, req, name, command, workspace):
+    source = workspace / req["script"]
+    if (not workspace.is_dir() or workspace.resolve() != workspace or
+            not source.is_relative_to(workspace) or source.resolve() != source or
+            not source.is_file() or not 0 < source.stat().st_size <= 1048576):
+        raise ValueError("missing or unsafe remote script, run sync first")
+    script = source.read_bytes()
+    if b"\0" in script or ("digest" in req and hashlib.sha256(script).hexdigest() != req["digest"]):
+        raise ValueError("invalid or stale remote script, sync again")
     work = root / name
     work.mkdir()
     env = os.environ.copy()
@@ -89,10 +98,10 @@ def launch(root, req, name, command):
                         ("HF_HOME", "hf"), ("TORCH_HOME", "torch"), ("OUTPUT_DIR", "output")):
         (work / folder).mkdir()
         env[key] = str(work / folder)
-    (work / "run.sh").write_bytes(base64.b64decode(req["script"]))
+    (work / "run.sh").write_bytes(script)
     job = dict(name=name, campaign=req.get("campaign"), id=None, state="SUBMITTING", gpus=req["gpus"],
                created=datetime.datetime.now().isoformat(timespec="seconds"),
-               directory=str(work), command=command)
+               directory=str(work), workspace=str(workspace), command=command)
     save(work / "record.json", job)
     with (work / "srun.log").open("wb") as log:
         try:
@@ -135,6 +144,34 @@ def campaign_limits(root, req):
     return None
 
 
+def read_artifact(root, req):
+    if req.get("job") is not None:
+        matches = [p.parent for p in root.glob("fa-*/record.json")
+                   if json.loads(p.read_text())["id"] == req["job"]]
+        if len(matches) != 1:
+            raise ValueError("unknown or ambiguous job ID")
+        base = matches[0]
+        if req["action"] == "pull":
+            base = base / "output"
+    else:
+        base = root / "workspaces" / req["workspace"]
+    logs = req["action"] == "logs"
+    path = base / (req["stream"] + ".log" if logs else req["path"])
+    if not path.is_relative_to(base) or path.resolve() != path or not path.is_file():
+        raise ValueError("missing or unsafe artifact")
+    with path.open("rb") as file:
+        if logs:
+            file.seek(max(0, path.stat().st_size - 65536))
+            return {"tail": file.read(65536).decode(errors="replace")}
+        limit = req["config"].get("max_file_bytes", 8 * 1024 * 1024)
+        if type(limit) is not int or limit < 1 or path.stat().st_size > limit:
+            raise ValueError("artifact exceeds file limit")
+        content = file.read(limit + 1)
+        if len(content) > limit:
+            raise ValueError("artifact grew beyond file limit")
+        return {"content": base64.b64encode(content).decode()}
+
+
 def run(req):
     config = req["config"]
     for key in ("max_nodes", "max_gpus", "gpus_per_node"):
@@ -146,6 +183,8 @@ def run(req):
     os.umask(0o077)
     root.mkdir(exist_ok=True)
     os.chdir(root)
+    if req["action"] in ("pull", "logs"):
+        return read_artifact(root, req)
     with (root / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         result = campaign_limits(root, req)
@@ -161,16 +200,18 @@ def run(req):
             return report
         name = "fa-" + req["experiment"] + "-" + uuid.uuid4().hex[:12]
         work = root / name
+        workspace = root / "workspaces" / req["workspace"]
         command = ["srun", "--nodes=1", "--ntasks=1", "--gres=gpu:" + str(req["gpus"]),
                    "--time=" + str(req["minutes"]), "--job-name=" + name,
-                   "--chdir=" + str(work), "--output=stdout.log", "--error=stderr.log"]
+                   "--chdir=" + str(workspace), "--output=" + str(work / "stdout.log"),
+                   "--error=" + str(work / "stderr.log")]
         for key in ("partition", "account"):
             if config.get(key):
                 command.append("--" + key + "=" + config[key])
-        command.extend(["bash", "run.sh"])
+        command.extend(["bash", str(work / "run.sh"), *req["argv"]])
         if req["action"] == "plan":
             return dict(report, command=command)
-        return launch(root, req, name, command)
+        return launch(root, req, name, command, workspace)
 
 
 def main(req):
