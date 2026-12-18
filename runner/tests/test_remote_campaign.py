@@ -55,6 +55,19 @@ bash "$(dirname "$log")/run.sh" > "$log"
         with self.assertRaises(ValueError):
             core.plan(self.cfg)
 
+    def test_quota_failure_leaves_no_unregistered_directory(self):
+        import errno
+        import slurm_controller
+        self.root.mkdir()
+        request = dict(script=self.script.name, config=self.site, worker="worker code",
+                       gpus=1, minutes=5, argv=[])
+        with patch.object(slurm_controller, "save", side_effect=OSError(errno.EDQUOT, "quota")), \
+                patch.object(subprocess, "Popen") as spawn:
+            with self.assertRaisesRegex(OSError, "quota"):
+                slurm_controller.launch(self.root, request, "fa-staging", [], self.local)
+            spawn.assert_not_called()
+        self.assertEqual(list(self.root.iterdir()), [])
+
     def test_shared_admission(self):
         self.site["shared_budget"] = dict(total_usd="10", api_cost_usd="7", gpu_hourly_usd="2.50")
         with remote.bridge(self.site) as (_, path):

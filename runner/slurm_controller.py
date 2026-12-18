@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import time
 import uuid
 
@@ -100,19 +101,27 @@ def launch(root, req, name, command, workspace):
     if b"\0" in script or ("digest" in req and hashlib.sha256(script).hexdigest() != req["digest"]):
         raise ValueError("invalid or stale remote script, sync again")
     work = root / name
-    work.mkdir()
     env = os.environ.copy()
-    for key, folder in (("XDG_CACHE_HOME", "cache"), ("TMPDIR", "tmp"),
-                        ("HF_HOME", "hf"), ("TORCH_HOME", "torch"), ("OUTPUT_DIR", "output")):
-        (work / folder).mkdir()
-        env[key] = str(work / folder)
-    (work / "run.sh").write_bytes(script)
-    if req["config"].get("trial_scope"):
-        (work / "worker.py").write_text(req["worker"])
-    job = dict(name=name, scope=req["config"].get("trial_scope"), campaign=req.get("campaign"), id=None, state="SUBMITTING", gpus=req["gpus"], minutes=req["minutes"],
-               created=datetime.datetime.now().isoformat(timespec="seconds"),
-               directory=str(work), workspace=str(workspace), command=command)
-    save(work / "record.json", job)
+    # Publish a complete launch directory only after all writes succeed.
+    # Pyxis provides its own HF and Torch paths inside the cache mount.
+    with tempfile.TemporaryDirectory(dir=root, prefix=".launch-") as tmp:
+        stage = Path(tmp)
+        folders = {"XDG_CACHE_HOME": "cache", "TMPDIR": "tmp", "OUTPUT_DIR": "output"}
+        if req["config"].get("trial_scope"):
+            (stage / "worker.py").write_text(req["worker"])
+        else:
+            folders.update(HF_HOME="hf", TORCH_HOME="torch")
+        for key, folder in folders.items():
+            (stage / folder).mkdir()
+            env[key] = str(work / folder)
+        (stage / "run.sh").write_bytes(script)
+        job = dict(name=name, scope=req["config"].get("trial_scope"), campaign=req.get("campaign"),
+                   id=None, state="SUBMITTING", gpus=req["gpus"], minutes=req["minutes"],
+                   created=datetime.datetime.now().isoformat(timespec="seconds"),
+                   directory=str(work), workspace=str(workspace), command=command)
+        save(stage / "record.json", job)
+        (stage / "srun.log").touch()
+        stage.rename(work)
     with (work / "srun.log").open("wb") as log:
         try:
             subprocess.Popen(command, cwd=work, env=env, stdin=subprocess.DEVNULL,
