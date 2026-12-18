@@ -3,7 +3,8 @@
 Use Python 3.11+ from the repository root. The queue contains one run for
 each of four agents on each of the 20 existing tasks. Every research run
 defaults to one H100, the same configurable inference allowance, and separate GPU
-accounting. The task files supply the CPU, memory and verifier requirements.
+accounting. The plan lists suggested CPU and memory values per run.
+Slurm determines the actual allocation for each segment.
 
 | Batch | Runs | Default inference ceiling | Order |
 | --- | ---: | ---: | --- |

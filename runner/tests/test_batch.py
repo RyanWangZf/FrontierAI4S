@@ -29,6 +29,8 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(rows, self.first + remaining)
         self.assertEqual(len({r["name"] for r in rows}), 80)
         self.assertEqual(len(remaining), 76)
+        self.assertEqual({(r["recommended_cpus"], r["recommended_memory_mb"])
+                          for r in rows}, {(16, 250000)})
         self.assertTrue(all(r["gpus"] == 1 and r["gpu_type"] == "H100" for r in rows))
         self.assertEqual(batch.summary(rows)["total_inference_usd"], "16000")
         self.assertEqual(batch.summary(self.first)["total_inference_usd"], "800")

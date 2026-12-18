@@ -28,6 +28,14 @@ from harbor_ext.gpu_overlay import gpu_overlay
 
 
 class LocalGpuDockerEnvironment(DockerEnvironment):
+    def _resource_value(self, resource):
+        # Harbor 0.23 uses this for both Compose interpolation and limits.
+        # Missing allocation data must not reinstate legacy task limits.
+        key = {"cpu": "HARBOR_SLURM_CPUS", "memory": "HARBOR_SLURM_MEMORY_MB"}[resource]
+        if key in os.environ:
+            return int(os.environ[key]) or None
+        return super()._resource_value(resource)
+
     @property
     def _gpu_count(self):
         count = int(os.environ.get("HARBOR_GPU_COUNT") or self._effective_gpus)

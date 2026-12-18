@@ -16,6 +16,7 @@ import uuid
 from . import core as campaign
 from harbor_ext.budget import AccountingError, digest, decimal
 import slurm_controller as scheduler
+from slurm_resources import allocation
 
 HERE = Path(__file__).resolve().parents[1]
 LUSTRE = Path("/lustre/fsw/portfolios/healthcareeng/projects/healthcareeng_monai/JHU/YT_ENV/zifeng")
@@ -93,8 +94,11 @@ def worker(root, config, name, number):
             raise ValueError("missing or changed workspace or previous checkpoint")
     env.update(FRONTIER_LOGICAL_TRIAL=name, FRONTIER_STATE_DIR=str(state),
                FRONTIER_SEGMENT=json.dumps(segment), FRONTIER_PREVIOUS=str(previous))
+    actual = allocation()
+    env.update(FRONTIER_SLURM_CPUS=str(actual["cpus"] or 0),
+               FRONTIER_SLURM_MEMORY_MB=str(actual["memory_mb"] or 0))
     scheduler.save(state / f"start-{number}.json", dict(segment, host=socket.gethostname(),
-                                                        gpu=gpu, trial=physical))
+                                                        gpu=gpu, trial=physical, allocation=actual))
     subprocess.run([HERE / "run.sh", row["task"], physical], env=env, check=True)
     result = root / "results" / physical
     report = read(result / "budget.json")
@@ -143,9 +147,6 @@ def follow(root, config, name, site):
     if os.getenv("SLURM_JOB_ID"):
         raise ValueError("run the lightweight controller outside an allocation")
     rows, row = selected(config, name)
-    import tomllib
-    with (campaign.TASKS / row["task"] / "task.toml").open("rb") as f:
-        resources = tomllib.load(f)["environment"]
     site["root"] = str(shared(site["root"]))
     site["max_nodes"] = min(4, site["max_nodes"])
     if row["gpus"] > min(site["gpus_per_node"], site["max_gpus"]):
@@ -207,7 +208,6 @@ def follow(root, config, name, site):
                 jobs.append(dict(name=job_name, number=number))
                 scheduler.save(state / "chain.json", chain)
             result = scheduler.run(dict(action="submit", experiment=request, minutes=240, gpus=row["gpus"],
-                                        cpus=resources["cpus"], memory_mb=resources["memory_mb"],
                                         script=base64.b64encode((script+"\n").encode()).decode(),
                                         config=site), reserve=reserve)
             if result.get("blocked") and jobs and not jobs[-1].get("done") and result.get("name"):

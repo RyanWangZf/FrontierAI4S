@@ -15,8 +15,12 @@ def compute_profile(config):
             budget.decimal(config.get("gpu_hourly_usd", "2.50"), "gpu_hourly_usd")))
     compute = config["compute"]
     if ("gpu_hourly_usd" in config or not isinstance(compute, dict)
-            or set(compute) != {"gpu_type", "gpus", "gpu_hourly_usd"}):
+            or set(compute) - {"recommended_cpus", "recommended_memory_mb"}
+            != {"gpu_type", "gpus", "gpu_hourly_usd"}):
         raise ValueError("set gpu_type, gpus and gpu_hourly_usd together in compute")
+    for key in ("recommended_cpus", "recommended_memory_mb"):
+        if key in compute and (type(compute[key]) is not int or compute[key] < 1):
+            raise ValueError(f"compute.{key} must be a positive integer")
     sku = compute["gpu_type"]
     if not isinstance(sku, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*", sku):
         raise ValueError("expected a GPU model such as H100 or A100")

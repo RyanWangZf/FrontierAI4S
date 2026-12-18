@@ -29,8 +29,6 @@ def queue(config, batch):
         resources[task] = dict(
             task_version=spec["task"]["version"],
             verifier_timeout_seconds=int(verifier["timeout_sec"]),
-            research_cpus=spec["environment"]["cpus"],
-            research_memory_mb=spec["environment"]["memory_mb"],
         )
     if FIRST_TRACK not in resources:
         raise ValueError("first track is missing")
@@ -58,7 +56,7 @@ def write_plan(rows, folder):
     # The planning files contain no credentials and do not freeze a live campaign.
     fields = ("index", "batch", "name", "agent", "harness", "model", "reasoning", "task",
               "task_version", "gpus", "gpu_type", "inference_usd", "gpu_hourly_usd",
-              "research_cpus", "research_memory_mb", "allocation_minutes", "drain_minutes",
+              "recommended_cpus", "recommended_memory_mb", "allocation_minutes", "drain_minutes",
               "verifier_gpus", "verifier_gpu_type", "verifier_timeout_seconds", "scoring")
     with (folder / "runs.tsv").open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore", delimiter="\t")

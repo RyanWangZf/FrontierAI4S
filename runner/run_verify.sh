@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Score a saved package with the task's own verifier resources (task.toml GPUs, CPUs, memory,
-# timeout): a copy agent publishes PACKAGE_DIR, then Harbor runs the separate verifier.
+# A copy agent publishes PACKAGE_DIR, then Harbor runs the separate verifier.
+# Use the GPU profile and Slurm allocation when present, keeping the task timeout.
 # Serialized with a lock so full-resource verifications never overlap.
 #   run_verify.sh NAME TASK PACKAGE_DIR
 set -euo pipefail

@@ -47,7 +47,15 @@ Only the following **follow** command starts a chain. Run it on the login
 node in a persistent, supervised shell when authorized. Keep the command
 running. It only manages Slurm and small records. It starts one compute worker
 at a time using `srun --nodes=1 --ntasks=1 --gres=gpu:1 --time=4:00:00`.
-For other profiles the GPU count follows `compute.gpus`. The request also includes the task’s declared development CPUs and memory.
+For other profiles the GPU count follows `compute.gpus`.
+The campaign omits `--cpus-per-task` and `--mem`. The optional CPU and memory
+recommendations in [campaign.json](campaign.json) appear in the plan only.
+Each worker records the actual CPU count and memory in MiB under `allocation`
+in `start-N.json`. It reads the single-node job’s `AllocTRES` and falls back
+to Slurm environment variables. The Harbor main container uses those values
+for its limits. An unknown value is recorded as null and leaves that limit
+unset. Check site isolation before using Docker on shared nodes.
+
 A controller restart uses the same command and reconnects to the recorded job.
 
 ```bash

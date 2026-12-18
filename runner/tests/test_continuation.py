@@ -151,6 +151,7 @@ class SegmentTests(unittest.TestCase):
             self.assertIn("--time=4:00:00", cmd)
             self.assertIn("--nodes=1", cmd)
             self.assertIn("--gres=gpu:1", cmd)
+            self.assertFalse(any(arg.startswith(("--cpus-per-task", "--mem")) for arg in cmd))
             rows.append(("42", "unknown", "RUNNING", 1, "node-a", 1))
             self.assertTrue(scheduler.run(req)["blocked"])
             rows.clear()
@@ -196,7 +197,8 @@ class SegmentTests(unittest.TestCase):
             slurm.follow(self.root, {}, name, site)
             slurm.follow(self.root, {}, name, site)
         self.assertEqual(len(calls), 2)
-        self.assertEqual((calls[0]["cpus"], calls[0]["memory_mb"]), (64, 524288))
+        self.assertNotIn("cpus", calls[0])
+        self.assertNotIn("memory_mb", calls[0])
         self.assertTrue(all(j["minutes"] == 240 and j["gpus"] == 1 for j in calls))
         self.assertEqual([j["id"] for j in slurm.read(state / "chain.json")["jobs"]], ["1", "2"])
 
@@ -209,6 +211,10 @@ class SegmentTests(unittest.TestCase):
         chain = dict(config={}, jobs=[], workspace=(state / "workspace").stat().st_ino)
         def fake_runner(argv, env, check):
             self.assertEqual(env["FRONTIER_LOGICAL_TRIAL"], name)
+            self.assertEqual(env["FRONTIER_SLURM_CPUS"], str(8 * number))
+            self.assertEqual(env["FRONTIER_SLURM_MEMORY_MB"], str(64000 * number))
+            self.assertEqual(slurm.read(state / f"start-{number}.json")["allocation"],
+                             dict(cpus=8 * number, memory_mb=64000 * number))
             segment = json.loads(env["FRONTIER_SEGMENT"])
             result = self.root / "results" / argv[-1]
             (result / "agent").mkdir(parents=True)
@@ -232,6 +238,8 @@ class SegmentTests(unittest.TestCase):
         with patch.object(slurm, "selected", return_value=([], dict(task="example", gpus=1, gpu_type="H100"))), \
              patch.object(slurm.campaign, "freeze"), patch.object(slurm.campaign, "check_gpu"), \
              patch.object(slurm.campaign, "preflight", side_effect=lambda *a: {}), \
+             patch.object(slurm, "allocation", side_effect=[dict(cpus=8, memory_mb=64000),
+                                                            dict(cpus=16, memory_mb=128000)]), \
              patch.object(subprocess, "run", side_effect=fake_runner):
             for number in (1, 2):
                 job = str(number)

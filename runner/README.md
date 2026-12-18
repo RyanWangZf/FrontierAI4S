@@ -186,7 +186,7 @@ AGENT_KIND=claude-code HOURS=48 runner/run.sh single-cell-perturbation-predictio
 
 - **Resources.** All research and verifier environments default to one H100. The shell
   entry points accept `GPUS`, `GPU_TYPE` and `GPU_IDS`. Set `VERIFY_GPU_IDS` to select
-  different devices for scoring. CPU and memory defaults come from the task.
+  different devices for scoring. Slurm supplies CPU and memory when allocated. Local defaults come from the task.
   The runner applies explicit GPU IDs to GPU-enabled sidecars too. Use Docker Compose
   with support for `!override` and `!reset`. Each parallel run needs its own devices.
   - Verifications take a lock and run one at a time. Point `VERIFY_GPU_IDS` at GPUs that no session is using,
