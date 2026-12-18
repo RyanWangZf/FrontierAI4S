@@ -139,3 +139,24 @@ terminal sacct usage replaces them. Refresh budget.json with status.
 Keep trial.json, turn logs and the Slurm registry intact. Starting another
 trial creates a separate budget. Neither the model estimate nor the configured
 GPU rate represents a provider invoice.
+
+### Continuous research with host-side accounting
+
+Run `python3 runner/campaign astra "$trial" auto choices.json` after init.
+Use repeatable reviewed experiments that read checkpoints, persist improvements
+in the trial workspace, and print concise validation results. Include a short
+allocation for incremental work. Keep financial details out of operator-written
+prompts, experiment descriptions and logs.
+
+The model ranks the full list on each turn. The host chooses the highest-ranked
+request that still fits after inference. It waits for settlement and feeds back
+the last five job outcomes, including errors. Restart the command with the same
+directory after an interruption. The runner reconciles outstanding jobs before
+requesting another turn. No model-generated shell is executed by auto.
+
+Astra runs in an empty working directory. The runner never inserts the limit,
+prices, remaining balance or headroom into ask, decide or auto prompts.
+A finish message is not a stop command in auto. Three invalid replies in a row
+raise a protocol error. Research stops at the host cutoff or when no reviewed
+allocation fits. The existing 5% margin still applies. Keep test evaluation
+separate from research feedback. Auto does not initiate a verifier run.

@@ -36,6 +36,50 @@ class BudgetTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 astra.choose(bad, choices)
 
+    def test_blind_continuous_research(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "train.sh"
+            script.touch()
+            site = dict(gpus_per_node=8, local_workspace=tmp,
+                        shared_budget=dict(api_cost_usd="0", total_usd="10", gpu_hourly_usd="3"))
+            row = dict(task="demo", gpu_type="H100", max_gpus=1, gpu_hourly_usd="3")
+            spec = dict(goal="Improve accuracy", experiments=[
+                dict(name=name, script=script.name, minutes=m, gpus=1)
+                for name, m in [("long", 180), ("short", 10)]])
+            jobs, prompts, submitted = [], [], []
+            responses = iter([("0.1", "FINISH"), ("0.5", "[1,2]"), ("1", "[1,2]"), ("7", "[1,2]")])
+
+            def model(directory, prompt, available):
+                prompts.append(prompt)
+                cost, message = next(responses)
+                return Decimal(cost), message
+
+            def inspect(path):
+                report = dict(active=[], recent=jobs, usage_complete=True, gpu_seconds=len(jobs)*600)
+                shared_budget(report, site)
+                return report
+
+            def invoke(path, argv):
+                if argv[0] == "logs":
+                    return dict(code=0, output=json.dumps(dict(tail="validation improved")))
+                submitted.append(argv[1])
+                job = dict(id=str(len(jobs)+1), state="COMPLETED", name=argv[1], gpu_seconds=600)
+                jobs.insert(0, job)
+                return dict(code=0, output=json.dumps(job))
+
+            with patch.object(astra, "ask", model), patch.object(astra.remote, "inspect", inspect), \
+                    patch.object(astra.remote, "invoke", invoke):
+                astra.continuous(root, row, site, root / "site.json", spec)
+            self.assertEqual(submitted, ["short", "short"])
+            self.assertEqual(len(prompts), 4)
+            self.assertIn("validation improved", prompts[2])
+            for prompt in prompts:
+                self.assertIn('"long"', prompt)
+                self.assertNotRegex(prompt.lower(), r"usd|budget|headroom|remaining|price|cost|finish")
+            state = json.loads((root / "budget.json").read_text())
+            self.assertEqual(state["stop_reason"], "budget_cutoff")
+
     def test_model_cutoff(self):
         with patch.object(astra.subprocess, "run") as proc:
             with self.assertRaisesRegex(ValueError, "cutoff"):
