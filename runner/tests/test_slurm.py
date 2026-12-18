@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-CLI = Path(__file__).resolve().parents[1] / "slurm.py"
+CLI = Path(__file__).resolve().parents[1] / "remote-slurm"
 
 
 class SlurmTests(unittest.TestCase):

@@ -1,10 +1,22 @@
-# Slurm GPU requests for trusted host agents
+# remote-slurm GPU requests for trusted host agents
 
 A host agent with Python 3 and existing SSH access can submit a reviewed Bash
 script to one compute node. This CLI runs independently of Harbor. It does
 not expose cluster access to task containers or add Slurm usage to the
 Docker runner's cost budget. Use scheduler quotas for untrusted callers.
 A user with shell access can bypass a client-side limit.
+
+## Install the CLI
+
+From the repository root, add the executable to a directory on PATH.
+
+```bash
+mkdir -p "$HOME/.local/bin"
+ln -s "$PWD/runner/remote-slurm" "$HOME/.local/bin/remote-slurm"
+remote-slurm --help
+```
+
+You can also invoke `runner/remote-slurm` directly from the checkout.
 
 ## Configure one shared budget
 
@@ -42,11 +54,11 @@ Keep the default configuration unchanged. After obtaining site authorization,
 a trusted operator can open one run per shared root from a terminal.
 
 ```bash
-runner/slurm.py start-campaign scale --max-gpus 64
+remote-slurm start-campaign scale --max-gpus 64
 # Set RUN_ID to the unique id returned in the JSON response.
-runner/slurm.py status --campaign "$RUN_ID"
-runner/slurm.py submit trial train.sh --gpus 8 --campaign "$RUN_ID"
-runner/slurm.py end-campaign "$RUN_ID"
+remote-slurm status --campaign "$RUN_ID"
+remote-slurm submit trial train.sh --gpus 8 --campaign "$RUN_ID"
+remote-slurm end-campaign "$RUN_ID"
 ```
 
 The node cap rounds the requested GPU limit up to whole nodes using
@@ -76,9 +88,9 @@ of the resolved local path. Set `workspace_id` in the config or pass
 distinct IDs for independent agents sharing a checkout.
 
 ```bash
-runner/slurm.py status
-runner/slurm.py plan smoke gpu-smoke.sh --workspace runner/examples --minutes 5
-runner/slurm.py submit smoke gpu-smoke.sh --workspace runner/examples --minutes 5
+remote-slurm status
+remote-slurm plan smoke gpu-smoke.sh --workspace runner/examples --minutes 5
+remote-slurm submit smoke gpu-smoke.sh --workspace runner/examples --minutes 5
 ```
 
 `plan` checks admission without uploading files or launching work. `submit`
@@ -89,12 +101,12 @@ script itself also comes from the remote workspace. The examples below
 assume the CLI is on PATH and the current directory contains train.sh.
 
 ```bash
-frontier-slurm sync
-frontier-slurm submit --no-sync --gpus 8 lr1 train.sh 0.001
-frontier-slurm submit --no-sync --gpus 8 lr2 train.sh 0.0001
-frontier-slurm logs 12345 --stream stderr
-frontier-slurm pull results/metrics.json
-frontier-slurm pull metrics.json --job 12345 --dest trial-metrics.json
+remote-slurm sync
+remote-slurm submit --no-sync --gpus 8 lr1 train.sh 0.001
+remote-slurm submit --no-sync --gpus 8 lr2 train.sh 0.0001
+remote-slurm logs 12345 --stream stderr
+remote-slurm pull results/metrics.json
+remote-slurm pull metrics.json --job 12345 --dest trial-metrics.json
 ```
 
 Only the submitted Bash entry script is copied into the job record.
