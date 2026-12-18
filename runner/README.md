@@ -6,6 +6,7 @@ task's own verifier.
 | file | role |
 | --- | --- |
 | `run.sh TASK [NAME]` | one command: session, collection, independent score |
+| [remote-slurm](SLURM.md) | optional host CLI for Slurm GPU requests with shared GPU and node limits |
 | `prepare.sh TASK DATA_ROOT` | downloads or builds a task's data, writes `$EVAL_ROOT/envs/TASK.env` |
 | `selftest.sh` | install check on a 1-minute task (no GPU): expect reward 1 and a few resumed turns |
 | `submission.py` | automatic filesystem watcher, host archive server and numbered submission metadata |
