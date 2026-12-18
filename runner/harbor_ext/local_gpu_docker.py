@@ -88,6 +88,10 @@ class LocalGpuDockerEnvironment(DockerEnvironment):
                                         "services": {"main": {"volumes": mounts}}}))
             paths.append(path)
         n = self._effective_gpus
+        # Replaying an archive needs only a file copy in the development
+        # environment. Keep the independent verifier's declared GPU count.
+        if os.environ.get("HARBOR_COPY_PACKAGE") and not self._is_verifier:
+            n = min(n, 1)
         cap = os.environ.get("HARBOR_GPU_CAP")
         if cap:   # codex-eval: every session gets at most this many GPUs (1), whatever the task declares
             n = min(n, int(cap))

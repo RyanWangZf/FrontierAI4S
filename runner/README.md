@@ -52,7 +52,11 @@ Then `runner/selftest.sh`.
 
 ### 80-run inference comparison
 
-Use [campaign.json](campaign.json) and [campaign.py](campaign.py) for one run
+Start with the [batch workflow](campaign/README.md) and
+[configuration template](campaign/campaign.json). Run
+`python3 runner/campaign prepare --output ./frontier80-plan` for a local
+80-row queue. The first four runs cover all agents on surface-code-decoding.
+The commands below also support individual trials. Plan one run
 per existing track and agent. Neon uses native Antigravity. Kimi, GLM and
 DeepSeek use Claude Code with Anthropic-compatible endpoints. The task trees,
 starting solutions, instructions and verifier protocols stay unchanged.
@@ -61,7 +65,7 @@ First inspect the matrix without credentials, Docker or a GPU.
 
 ```bash
 python3 runner/campaign.py plan > plan.json
-cp runner/campaign.json "$EVAL_ROOT/comparison.json"
+cp runner/campaign/campaign.json "$EVAL_ROOT/comparison.json"
 ```
 
 Edit the copy before launch. Set a unique campaign name and one shared
@@ -101,7 +105,7 @@ runner image, prepared env files and H100 identity. It makes no model calls.
 Add `--run NAME` to check one route and track. The launch unit is one trial
 per allocated GPU. The caller handles scheduling and exclusive device assignment.
 Existing trial names cannot restart with fresh spend. For four-hour Slurm
-allocations use [the segmented campaign controller](SLURM_CAMPAIGN.md)
+allocations use [the segmented campaign controller](campaign/SLURM.md)
 from the first allocation. A standalone trial cannot be converted mid-run.
 
 Research uses one H100. `score` evaluates the archives independently and

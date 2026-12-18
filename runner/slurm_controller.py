@@ -141,7 +141,12 @@ def run(req, *, reserve=None):
         command = ["srun", "--nodes=1", "--ntasks=1", "--gres=gpu:" + str(req["gpus"]),
                    "--time=4:00:00" if req["minutes"] == 240 else "--time=" + str(req["minutes"]), "--job-name=" + name,
                    "--chdir=" + str(work), "--output=stdout.log", "--error=stderr.log"]
-        for key in ("partition", "account"):
+        if "cpus" in req:
+            cpus, memory = req["cpus"], req["memory_mb"]
+            if any(type(v) is not int or v <= 0 for v in (cpus, memory)):
+                raise ValueError("invalid task CPU/memory request")
+            command.extend([f"--cpus-per-task={cpus}", f"--mem={memory}M"])
+        for key in ("partition", "account", "constraint"):
             if config.get(key):
                 command.append("--" + key + "=" + config[key])
         command.extend(["bash", "run.sh"])

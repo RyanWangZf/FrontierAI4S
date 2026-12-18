@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
-import slurm_campaign as slurm
+from campaign import slurm
 import slurm_controller as scheduler
 from harbor_ext import budget
 
@@ -189,13 +189,14 @@ class SegmentTests(unittest.TestCase):
             return dict(name=job_name, id=str(number))
 
         with patch.object(slurm, "LUSTRE", self.root), patch.object(slurm, "selected",
-                return_value=([], dict(task="example"))), patch.object(slurm.campaign, "freeze"), \
+                return_value=([], dict(task="surface-code-decoding"))), patch.object(slurm.campaign, "freeze"), \
              patch.object(scheduler, "run", side_effect=fake_schedule), patch.dict(os.environ, SLURM_JOB_ID=""):
             with self.assertRaises(InterruptedError):
                 slurm.follow(self.root, {}, name, site)
             slurm.follow(self.root, {}, name, site)
             slurm.follow(self.root, {}, name, site)
         self.assertEqual(len(calls), 2)
+        self.assertEqual((calls[0]["cpus"], calls[0]["memory_mb"]), (64, 524288))
         self.assertTrue(all(j["minutes"] == 240 and j["gpus"] == 1 for j in calls))
         self.assertEqual([j["id"] for j in slurm.read(state / "chain.json")["jobs"]], ["1", "2"])
 

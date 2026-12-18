@@ -8,7 +8,7 @@ python3 runner/slurm_campaign.py plan --run frontier80-neon-atomistic-materials
 
 ## Before a live run
 
-Use the [campaign setup](README.md#80-run-inference-comparison) and a clean
+Use the [campaign setup](../README.md#80-run-inference-comparison) and a clean
 checkout on shared Lustre. The controller requires the repository, evaluation
 root and existing shared job registry under
 `/lustre/fsw/portfolios/healthcareeng/projects/healthcareeng_monai/JHU/YT_ENV/zifeng`.
@@ -18,7 +18,7 @@ must be the same one used by every host-side Slurm launcher for this agent.
 The filesystem must support cross-host flock and atomic rename.
 
 Supply a site JSON file with the following fields. Replace the example registry
-with the actual shared registry. Optional fields include partition, account and
+with the actual shared registry. Optional fields include partition, account, constraint (the site H100 feature name) and
 external_job_ids (exact strings for independently verified unrelated jobs).
 Keep credentials out of these files and use the approved runtime environment.
 
@@ -44,6 +44,7 @@ Only the following **follow** command starts a chain. Run it on the login
 node in a persistent, supervised shell when authorized. Keep the command
 running. It only manages Slurm and small records. It starts one compute worker
 at a time using `srun --nodes=1 --ntasks=1 --gres=gpu:1 --time=4:00:00`.
+The request also includes the task’s declared development CPUs and memory.
 A controller restart uses the same command and reconnects to the recorded job.
 
 ```bash
