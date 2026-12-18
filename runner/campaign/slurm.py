@@ -58,8 +58,8 @@ def worker(root, config, name, number):
     """Only invoked under srun. Use the scheduler clock, including setup time."""
     job = os.environ["SLURM_JOB_ID"]
     gpu = os.environ.get("SLURM_STEP_GPUS") or os.environ["SLURM_JOB_GPUS"]
-    if not job.isdecimal() or not gpu.isdecimal() or os.environ.get("SLURM_JOB_NUM_NODES") != "1":
-        raise ValueError("need one allocated node and one physical GPU index")
+    if not job.isdecimal() or os.environ.get("SLURM_JOB_NUM_NODES") != "1":
+        raise ValueError("need one allocated node and a numeric job ID")
     if os.getenv("SLURM_JOB_END_TIME"):
         end = int(os.environ["SLURM_JOB_END_TIME"])
     else:
@@ -78,7 +78,7 @@ def worker(root, config, name, number):
             or current.get("done") or chain["config"] != config):
         raise ValueError("unexpected or stale allocation")
     campaign.freeze(root, config, rows, create=False)
-    campaign.check_gpu(gpu)
+    campaign.check_gpu(gpu, row["gpu_type"], row["gpus"])
     env = campaign.preflight(row, root, gpu)
     physical = f"{name}-seg{number:04d}"
     segment = dict(number=number, job=job, stop_epoch=end-600,
@@ -148,6 +148,10 @@ def follow(root, config, name, site):
         resources = tomllib.load(f)["environment"]
     site["root"] = str(shared(site["root"]))
     site["max_nodes"] = min(4, site["max_nodes"])
+    if row["gpus"] > min(site["gpus_per_node"], site["max_gpus"]):
+        raise ValueError("compute profile exceeds the per-node or shared GPU limit")
+    if "gpu_constraints" in site:
+        site["constraint"] = site["gpu_constraints"][row["gpu_type"]]
     # Only a known, shared admission registry can authorize a new allocation.
     if not Path(site["root"]).is_dir():
         raise ValueError("configure the existing shared Slurm registry")
@@ -202,7 +206,7 @@ def follow(root, config, name, site):
             def reserve(job_name):
                 jobs.append(dict(name=job_name, number=number))
                 scheduler.save(state / "chain.json", chain)
-            result = scheduler.run(dict(action="submit", experiment=request, minutes=240, gpus=1,
+            result = scheduler.run(dict(action="submit", experiment=request, minutes=240, gpus=row["gpus"],
                                         cpus=resources["cpus"], memory_mb=resources["memory_mb"],
                                         script=base64.b64encode((script+"\n").encode()).decode(),
                                         config=site), reserve=reserve)

@@ -70,7 +70,8 @@ cp runner/campaign/campaign.json "$EVAL_ROOT/comparison.json"
 
 Edit the copy before launch. Set a unique campaign name and one shared
 `inference_usd` (default 200, giving $4,000 per agent and $16,000 across 80 runs).
-Set `gpu_hourly_usd` separately (default 2.50 as a benchmark convention).
+Set the [compute profile](campaign/README.md#compute-profiles) separately.
+The default is one H100 at a reference rate of $2.50 per GPU-hour.
 For each Claude Code route enter the exact unprefixed model ID, trusted HTTPS
 `base_url`, approved pricing `edition`, `source` with observation date and
 rationale, and positive decimal strings `input` and `output` in USD per million
@@ -101,16 +102,15 @@ python3 runner/campaign.py score --config "$cfg" --run "$trial"
 ```
 
 `check` checks configured credentials by presence, binary paths, the local
-runner image, prepared env files and H100 identity. It makes no model calls.
+runner image, prepared env files and selected GPU identities. It makes no model calls.
 Add `--run NAME` to check one route and track. The launch unit is one trial
 per allocated GPU. The caller handles scheduling and exclusive device assignment.
 Existing trial names cannot restart with fresh spend. For four-hour Slurm
 allocations use [the segmented campaign controller](campaign/SLURM.md)
 from the first allocation. A standalone trial cannot be converted mid-run.
 
-Research uses one H100. `score` evaluates the archives independently and
-publishes the final package's reward, preserving full verifier resources
-(some tasks require eight GPUs). The research GPU clock excludes verification
+Research and scoring default to one H100 each. `score` evaluates the archives
+independently and publishes the final package's reward. The research GPU clock excludes verification
 and setup. Only API spend drives the cutoff and budget validity. The inherited
 5% reserve signals a stop at $190 for a $200 ceiling. Telemetry can arrive
 late. Overruns are invalid and a strict invoice ceiling requires upstream
@@ -131,7 +131,7 @@ AGENT_KIND=antigravity AGY_MODEL=google/gemini-4-neon TOTAL_BUDGET_USD=200 GPUS=
 rate, not a live cloud quote. All elapsed research time counts, including idle,
 CPU work and waiting for the LLM. Setup outside the budget supervisor, data
 preparation and independent verification are excluded. Supply a physical H100;
-the runner requires GPUS=1 but does not validate the GPU's SKU. For an API-only
+total mode requires GPUS=1. The runner checks the container GPU model. For an API-only
 ablation use `API_BUDGET_USD=200` instead (not both).
 
 Set `HOURS=48` as well only if a wall-clock limit is desired; the first constraint
@@ -182,13 +182,11 @@ AGENT_KIND=codex HOURS=24 runner/run.sh genome-sequence-to-function
 AGENT_KIND=claude-code HOURS=48 runner/run.sh single-cell-perturbation-prediction
 ```
 
-- **Resources.** By default a session gets the task's `task.toml` resources: GPUs, CPUs, memory. `GPUS`,
-  `AGENT_CPUS` and `AGENT_MEMORY_MB` override them: `GPUS=1 GPU_IDS=3 AGENT_CPUS=22 AGENT_MEMORY_MB=229376` runs a
-  one-GPU session on GPU 3 (the setting of the published runs). Give each parallel session its own `GPU_IDS`;
-  without it every one-GPU session gets GPU 0.
-  - Scoring always uses the task's verifier resources, up to eight GPUs. They are taken from `VERIFY_GPU_IDS`
-    (default `GPU_IDS`; empty: all GPUs). With `GPU_IDS=3`, a task whose verifier needs eight GPUs fails to
-    score (`task needs 8 GPU(s)` in `verify.log`) unless `VERIFY_GPU_IDS` lists eight.
+- **Resources.** All research and verifier environments default to one H100. The shell
+  entry points accept `GPUS`, `GPU_TYPE` and `GPU_IDS`. Set `VERIFY_GPU_IDS` to select
+  different devices for scoring. CPU and memory defaults come from the task.
+  The runner applies explicit GPU IDs to GPU-enabled sidecars too. Use Docker Compose
+  with support for `!override` and `!reset`. Each parallel run needs its own devices.
   - Verifications take a lock and run one at a time. Point `VERIFY_GPU_IDS` at GPUs that no session is using,
     or score after the sessions end (`run_verify.sh`, `score_snapshots.sh`).
 - **Results** go to `$EVAL_ROOT/results/NAME/`:

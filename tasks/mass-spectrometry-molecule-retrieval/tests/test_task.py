@@ -106,7 +106,7 @@ class TaskTests(unittest.TestCase):
         config = tomllib.loads((TASK_ROOT / "task.toml").read_text())
         self.assertEqual(config["artifacts"], ["/workspace/submission"])
         self.assertEqual(config["agent"]["timeout_sec"], 172800.0)
-        self.assertEqual(config["environment"]["gpus"], 8)
+        self.assertEqual(config["environment"]["gpus"], 1)
         self.assertEqual(config["environment"]["gpu_types"], ["H100"])
         self.assertGreaterEqual(config["environment"]["memory_mb"], 524288)  # a floor; more is fine
         self.assertEqual(config["environment"]["network_mode"], "no-network")

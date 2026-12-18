@@ -36,7 +36,9 @@ services:
       #     create_host_path: false
       - sealed:/sealed
       - verifier_logs:/logs/verifier
-    gpus: all
+    gpus:
+      - driver: nvidia
+        count: 1
     healthcheck:
       test: ["CMD-SHELL", "test -s /benchmark/manifest.json"]
       interval: 5s
@@ -74,4 +76,6 @@ services:
       # PROTEIN_DESIGN_EVAL_ASSETS_DIR override any more - nothing reads it. To use a
       # pre-fetched host copy, bind it at /assets and pass `--assets` to grader.py.)
       - sealed:/sealed
-    gpus: all
+    gpus:
+      - driver: nvidia
+        count: 1

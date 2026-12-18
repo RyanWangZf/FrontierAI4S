@@ -28,7 +28,6 @@ def queue(config, batch):
         verifier = spec["verifier"]
         resources[task] = dict(
             task_version=spec["task"]["version"],
-            verifier_gpus=verifier["environment"].get("gpus", 0),
             verifier_timeout_seconds=int(verifier["timeout_sec"]),
             research_cpus=spec["environment"]["cpus"],
             research_memory_mb=spec["environment"]["memory_mb"],
@@ -42,13 +41,14 @@ def queue(config, batch):
         group = "first" if row["task"] == FIRST_TRACK else "remaining"
         if batch in ("all", group):
             result.append(dict(index=index, batch=group, **row, **resources[row["task"]],
+                               verifier_gpus=row["gpus"], verifier_gpu_type=row["gpu_type"],
                                allocation_minutes=240, drain_minutes=15, scoring="deferred"))
     return result
 
 
 def summary(rows):
     cap = Decimal(rows[0]["inference_usd"])
-    return dict(runs=len(rows), tracks=len({r["task"] for r in rows}), gpus_per_run=1,
+    return dict(runs=len(rows), tracks=len({r["task"] for r in rows}), gpus_per_run=rows[0]["gpus"], gpu_type=rows[0]["gpu_type"],
                 inference_usd_per_run=str(cap), total_inference_usd=str(cap * len(rows)),
                 per_agent_usd={a: str(cap * sum(r["agent"] == a for r in rows)) for a in core.AGENTS})
 
@@ -59,7 +59,7 @@ def write_plan(rows, folder):
     fields = ("index", "batch", "name", "agent", "harness", "model", "reasoning", "task",
               "task_version", "gpus", "gpu_type", "inference_usd", "gpu_hourly_usd",
               "research_cpus", "research_memory_mb", "allocation_minutes", "drain_minutes",
-              "verifier_gpus", "verifier_timeout_seconds", "scoring")
+              "verifier_gpus", "verifier_gpu_type", "verifier_timeout_seconds", "scoring")
     with (folder / "runs.tsv").open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore", delimiter="\t")
         writer.writeheader()

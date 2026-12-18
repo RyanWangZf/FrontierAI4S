@@ -151,8 +151,8 @@ def resolve_budget(kind, model, api_budget, hours, grace="0", api_headroom="",
         return limit, reserve, seconds, rate
     if total_headroom:
         raise AccountingError("TOTAL_BUDGET_HEADROOM_USD requires TOTAL_BUDGET_USD")
-    if gpu_rate and (not api_budget or gpus != "1"):
-        raise AccountingError("GPU cost tracking requires a budget and GPUS=1")
+    if gpu_rate and (not api_budget or not re.fullmatch(r"[1-9][0-9]*", gpus)):
+        raise AccountingError("GPU cost tracking requires an API budget and positive GPUS")
     rate = decimal(gpu_rate, "GPU_HOURLY_RATE_USD") if gpu_rate else ZERO
     limit, reserve, seconds = constraints(kind, model, api_budget, hours, grace,
                                            api_headroom, codex_version, profile)
@@ -209,6 +209,7 @@ async def wrap(environment, kind, first, resume, output):
         "headroom": os.environ.get("HARBOR_TOTAL_BUDGET_HEADROOM_USD" if total else "HARBOR_API_BUDGET_HEADROOM_USD", ""),
         "gpu_rate": os.environ.get("HARBOR_GPU_HOURLY_RATE_USD", DEFAULT_GPU_HOURLY_RATE if total else ""),
         "gpus": os.environ.get("HARBOR_BUDGET_GPUS", ""),
+        "gpu_type": os.environ.get("HARBOR_GPU_TYPE", "H100"),
         "profile": json.loads(os.environ.get("HARBOR_REFERENCE_PROFILE") or "null"),
         "reasoning": os.environ.get("HARBOR_BUDGET_REASONING"),
         "budget_kind": "total" if total else "api",
@@ -292,8 +293,13 @@ class Ledger:
         self.budget_kind = cfg.get("budget_kind", "api")
         if self.budget_kind not in ("api", "total"):
             raise AccountingError("unknown budget kind")
-        if (self.budget_kind == "total" or cfg.get("gpu_rate")) and cfg.get("gpus") != "1":
-            raise AccountingError("GPU accounting requires one allocated H100")
+        self.gpu_count = 0
+        if self.budget_kind == "total" or cfg.get("gpu_rate"):
+            if not re.fullmatch(r"[1-9][0-9]*", cfg.get("gpus", "")):
+                raise AccountingError("GPU accounting requires positive GPUS")
+            self.gpu_count = int(cfg["gpus"])
+            if self.budget_kind == "total" and self.gpu_count != 1:
+                raise AccountingError("legacy total mode requires one GPU")
         self.gpu_rate = decimal(cfg["gpu_rate"], "GPU_HOURLY_RATE_USD") if self.budget_kind == "total" or cfg.get("gpu_rate") else ZERO
         self.cost = ZERO  # confirmed API subtotal
         self.provisional = ZERO  # live Claude estimate since last result
@@ -320,7 +326,7 @@ class Ledger:
         return self.prior_seconds + (time.monotonic() if self.end is None else self.end) - self.start
 
     def gpu_cost(self, elapsed=None):
-        return Decimal(str(self.elapsed() if elapsed is None else elapsed)) * self.gpu_rate / 3600
+        return Decimal(str(self.elapsed() if elapsed is None else elapsed)) * self.gpu_count * self.gpu_rate / 3600
 
     def total_cost(self, elapsed=None):
         return self.cost + self.provisional + self.gpu_cost(elapsed)
@@ -399,10 +405,10 @@ class Ledger:
             "api_cost_usd": float(api),
             "confirmed_api_cost_usd": float(self.cost),
             "provisional_api_cost_usd": float(self.provisional),
-            "gpu_type": "H100" if self.gpu_rate else None,
-            "allocated_gpus": 1 if self.gpu_rate else None,
+            "gpu_type": self.cfg.get("gpu_type", "H100") if self.gpu_rate else None,
+            "allocated_gpus": self.gpu_count if self.gpu_rate else None,
             "gpu_hourly_rate_usd": float(self.gpu_rate) if self.gpu_rate else None,
-            "gpu_hours": elapsed / 3600 if self.gpu_rate else None,
+            "gpu_hours": elapsed * self.gpu_count / 3600 if self.gpu_rate else None,
             "gpu_cost_usd": float(gpu),
             "total_cost_usd": float(total),
             "remaining_usd": float(max(ZERO, self.limit-spend)),
@@ -948,7 +954,7 @@ class Continuation:
             raise AccountingError("segmentation requires a campaign harness and API budget")
         self.identity = {k: ledger.cfg.get(k) for k in (
             "trial", "model", "kind", "reasoning", "budget", "headroom", "profile",
-            "gpu_rate", "gpus", "auth_mode", "budget_kind")}
+            "gpu_rate", "gpus", "gpu_type", "auth_mode", "budget_kind")}
         self.identity["version"] = ledger.version
         self.home = (Path(os.environ["CLAUDE_CONFIG_DIR"]) if self.claude else
                      Path.home() / ".gemini/antigravity-cli")

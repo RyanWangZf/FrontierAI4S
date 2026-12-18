@@ -22,7 +22,7 @@ network_mode = "no-network"
 cpus = 64
 memory_mb = 524288
 storage_mb = 2097152
-gpus = 8
+gpus = 1
 build_timeout_sec = 7200.0
 gpu_types = ["H100"]
 
@@ -32,11 +32,11 @@ timeout_sec = 43200.0
 
 [verifier.environment]
 network_mode = "no-network"
-# Eight GPUs and 2 TB run all eight cases at once (the planner runs as many cases as GPUs and disk allow;
-# 1 TB fits four). One wave instead of two: about 2.5 h instead of 5.1 h on H100s. CPUs and memory scale
-# with the concurrent cases (scoring and cyclone tracking share one CPU pool).
+# The planner runs as many cases as the visible GPU count and disk allow.
+# The default single GPU runs cases sequentially.
 cpus = 64
 memory_mb = 786432
 storage_mb = 1907349
-gpus = 8
+gpus = 1
+gpu_types = ["H100"]
 build_timeout_sec = 7200.0

@@ -18,7 +18,7 @@ timeout_sec = 172800.0          # external development budget (48 h); the agent 
 
 [environment]
 network_mode = "no-network"
-gpus = 8
+gpus = 1
 storage_mb = 1048576
 build_timeout_sec = 7200.0
 gpu_types = ["H100"]
@@ -33,4 +33,5 @@ timeout_sec = 86400.0
 [verifier.environment]
 network_mode = "no-network"
 gpus = 1
+gpu_types = ["H100"]
 build_timeout_sec = 7200.0

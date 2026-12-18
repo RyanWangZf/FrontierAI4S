@@ -18,15 +18,33 @@ AGENTS = ("neon", "kimi", "glm", "deepseek")
 EFFORTS = ("default", "low", "medium", "high", "xhigh", "max")
 
 
+def compute_profile(config):
+    # Older campaign files supplied only a per-H100 hourly rate.
+    if "compute" not in config:
+        return dict(gpu_type="H100", gpus=1, gpu_hourly_usd=str(
+            budget.decimal(config.get("gpu_hourly_usd", "2.50"), "gpu_hourly_usd")))
+    compute = config["compute"]
+    if ("gpu_hourly_usd" in config or not isinstance(compute, dict)
+            or set(compute) != {"gpu_type", "gpus", "gpu_hourly_usd"}):
+        raise ValueError("set gpu_type, gpus and gpu_hourly_usd together in compute")
+    sku = compute["gpu_type"]
+    if not isinstance(sku, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*", sku):
+        raise ValueError("expected a GPU model such as H100 or A100")
+    if type(compute["gpus"]) is not int or compute["gpus"] < 1:
+        raise ValueError("compute.gpus must be a positive integer")
+    return dict(compute, gpu_type=sku.upper(), gpu_hourly_usd=str(
+        budget.decimal(compute["gpu_hourly_usd"], "gpu_hourly_usd")))
+
+
 def plan(config):
-    if set(config) != {"name", "agents", "inference_usd", "gpu_hourly_usd"}:
+    if set(config) - {"compute", "gpu_hourly_usd"} != {"name", "agents", "inference_usd"}:
         raise ValueError("unexpected campaign fields")
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,23}", config["name"]):
         raise ValueError("use a short lowercase campaign name")
     if set(config["agents"]) != set(AGENTS):
         raise ValueError("expected neon, kimi, glm and deepseek")
     cap = budget.decimal(config["inference_usd"], "inference_usd")
-    rate = budget.decimal(config["gpu_hourly_usd"], "gpu_hourly_usd")
+    compute = compute_profile(config)
     tracks = sorted(p.parent.name for p in TASKS.glob("*/task.toml"))
     if len(tracks) != 20:
         raise ValueError("expected exactly 20 tracks")
@@ -42,8 +60,7 @@ def plan(config):
         for task in tracks:
             rows.append(dict(name=f"{config['name']}-{agent}-{task}", agent=agent, task=task,
                              harness="antigravity" if neon else "claude-code",
-                             inference_usd=str(cap), gpu_hourly_usd=str(rate), gpus=1,
-                             gpu_type="H100", **settings))
+                             inference_usd=str(cap), **compute, **settings))
     return rows
 
 
@@ -69,7 +86,7 @@ def environment(row, root, gpu):
         env.pop(key, None)
     env.update(EVAL_ROOT=str(root), TASKS_DIR=str(TASKS), AGENT_KIND=row["harness"],
                API_BUDGET_USD=row["inference_usd"], GPU_HOURLY_RATE_USD=row["gpu_hourly_usd"],
-               GPUS="1", GPU_IDS=gpu, GRACE_SECONDS="0", DEFER_SCORING="1",
+               GPUS=str(row["gpus"]), GPU_TYPE=row["gpu_type"], GPU_IDS=gpu, GRACE_SECONDS="0", DEFER_SCORING="1",
                HARBOR_BUDGET_REASONING=row["reasoning"])
     effort = "" if row["reasoning"] == "default" else row["reasoning"]
     if profile:
@@ -104,14 +121,16 @@ def preflight(row, root, gpu):
     return env
 
 
-def check_gpu(gpu):
-    if not gpu.isdecimal():
-        raise ValueError("select one GPU by numeric index")
-    name = subprocess.check_output(["nvidia-smi", "-i", gpu, "--query-gpu=name",
-                                    "--format=csv,noheader"], text=True).strip()
-    if len(name.splitlines()) != 1 or not re.search(r"\bH100\b", name):
-        raise ValueError(f"GPU {gpu} must be an H100")
-    return name
+def check_gpu(gpu, gpu_type="H100", count=1):
+    ids = gpu.split(",")
+    if len(ids) != count or any(not re.fullmatch(r"0|[1-9][0-9]*", i) for i in ids) or len(set(ids)) != count:
+        raise ValueError(f"select {count} distinct numeric GPU indices")
+    names = subprocess.check_output(["nvidia-smi", "-i", gpu, "--query-gpu=name",
+                                     "--format=csv,noheader"], text=True).strip().splitlines()
+    if len(names) != count or any(not re.search(r"\b" + re.escape(gpu_type) + r"\b", n, re.I)
+                                  or "MIG " in n for n in names):
+        raise ValueError(f"expected {count} x {gpu_type} on devices {gpu}, found {names}")
+    return ", ".join(names)
 
 
 def freeze(root, config, rows, *, create=True):
@@ -131,7 +150,7 @@ def freeze(root, config, rows, *, create=True):
             raise ValueError("campaign changed; restore the pinned config and revision")
 
 
-def score(row, root, policy="all"):
+def score(row, root, policy="all", gpu=None):
     out = root / "results" / row["name"]
     archives = out / "submissions"
     ids = picks(archives, "final", 1)
@@ -139,6 +158,9 @@ def score(row, root, policy="all"):
         raise ValueError("expected one final submission")
     env = os.environ.copy()
     env.pop("DATA_ENV_FILE", None)
+    gpu = gpu or env.get("VERIFY_GPU_IDS") or env.get("GPU_IDS") or "0"
+    check_gpu(gpu, row["gpu_type"], row["gpus"])
+    env.update(VERIFY_GPU_IDS=gpu, GPUS=str(row["gpus"]), GPU_TYPE=row["gpu_type"])
     subprocess.run([HERE / "score_submissions.sh", row["name"], policy], env=env, check=True)
     entry = archives / ids[0]
     if json.loads((entry / "metadata.json").read_text())["evaluation_status"] != "completed":
@@ -157,7 +179,7 @@ def main():
     parser.add_argument("--config", type=Path, default=HERE / "campaign/campaign.json")
     parser.add_argument("--run", help="exact name from plan")
     parser.add_argument("--policy", choices=("all", "final"), default="all")
-    parser.add_argument("--gpu", default="0", help="research device index")
+    parser.add_argument("--gpu", help="physical GPU indices, comma separated (default 0)")
     args = parser.parse_args()
     config = json.loads(args.config.read_text())
     rows = plan(config)
@@ -187,7 +209,7 @@ def main():
             if not ledger.exists():
                 ledger = root / "trials" / row["name"] / "agent" / "budget.json"
             data = json.loads(ledger.read_text()) if ledger.exists() else {}
-            print(json.dumps(dict(name=row["name"], started=out.exists(),
+            print(json.dumps(dict(name=row["name"], started=out.exists(), gpu_type=row["gpu_type"], gpus=row["gpus"],
                                   scored=(out / "reward.json").is_file(),
                                   segment=job.get("number"), slurm_job_id=job.get("id"),
                                   **{k: data.get(k) for k in ("budget_valid", "stop_reason", "api_cost_usd",
@@ -197,9 +219,10 @@ def main():
         validate(next(r for r in rows if r["agent"] == agent))
     if args.action == "score":
         freeze(root, config, rows, create=False)
-        score(selected[0], root, args.policy)
+        score(selected[0], root, args.policy, args.gpu)
         return
-    print("Research GPU:", check_gpu(args.gpu))
+    args.gpu = args.gpu or os.getenv("GPU_IDS") or "0"
+    print("Research GPU:", check_gpu(args.gpu, selected[0]["gpu_type"], selected[0]["gpus"]))
     for row in selected:
         env = preflight(row, root, args.gpu)
         if args.action == "run":

@@ -22,7 +22,7 @@ data_env="${DATA_ENV_FILE:-$ENVS_DIR/$task.env}"
 agent_values=$(agent_args); auth_values=$(agent_env)
 mapfile -t agent <<< "$agent_values"; mapfile -t auth <<< "$auth_values"
 resources=()
-if [ "${GPUS:-task}" != task ]; then resources+=(--override-gpus "$GPUS"); cap=(-e "HARBOR_GPU_CAP=$GPUS"); else cap=(); fi
+if [ "${GPUS:-task}" != task ]; then resources+=(--override-gpus "$GPUS"); cap=(-e "HARBOR_GPU_COUNT=$GPUS"); else cap=(); fi
 [ -n "${AGENT_CPUS:-}" ] && resources+=(--override-cpus "$AGENT_CPUS")
 [ -n "${AGENT_MEMORY_MB:-}" ] && resources+=(--override-memory-mb "$AGENT_MEMORY_MB")
 options=(); agent_timeout=$research_seconds; launcher=(harbor); timeout_args=()
@@ -74,7 +74,7 @@ if [ -n "${FRONTIER_SUBMIT_SOCKET_DIR:-}" ]; then
     -v "$FRONTIER_SUBMIT_SOCKET_DIR:$FRONTIER_SUBMIT_SOCKET_DIR:ro")
 fi
 $DOCKER run --rm --name "run-$name" $(runner_mounts) "${submit_options[@]}" -w "$EVAL_ROOT" \
-  -e PYTHONPATH="$HARNESS_DIR" -e HARBOR_GPU_DEVICE_IDS="${GPU_IDS:-}" "${cap[@]}" -e HARBOR_SKIP_VERIFIER=1 -e HARBOR_BUILD_NETWORK="${HARBOR_BUILD_NETWORK:-}" \
+  -e PYTHONPATH="$HARNESS_DIR" -e HARBOR_GPU_DEVICE_IDS="${GPU_IDS:-}" -e "HARBOR_GPU_TYPE=$GPU_TYPE" "${cap[@]}" -e HARBOR_SKIP_VERIFIER=1 -e HARBOR_BUILD_NETWORK="${HARBOR_BUILD_NETWORK:-}" \
   "${auth[@]}" "${options[@]}" -e TASK_RESEARCH_DIR="$EVAL_ROOT/research/${FRONTIER_LOGICAL_TRIAL:-$name}" --env-file "$data_env" \
   "$RUNNER_IMAGE" "${launcher[@]}" trial start -p "$TASKS_DIR/$task" "${agent[@]}" \
   --env harbor_ext.local_gpu_docker:LocalGpuDockerEnvironment "${resources[@]}" \

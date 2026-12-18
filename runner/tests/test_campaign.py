@@ -101,6 +101,7 @@ class CampaignTests(unittest.TestCase):
         for item in ("ANTHROPIC_BASE_URL=https://example.org/anthropic", "example.org",
                      "HARBOR_API_BUDGET_USD=200", "HARBOR_TOTAL_BUDGET_USD=",
                      "HARBOR_GPU_HOURLY_RATE_USD=2.50", "HARBOR_GPU_DEVICE_IDS=3",
+                     "HARBOR_GPU_TYPE=H100", "HARBOR_GPU_COUNT=1",
                      "HARBOR_BUDGET_SECONDS=", "reasoning_effort=high", "kimi-fixture"):
             self.assertIn(item, args)
         self.assertNotIn("fixture-secret", output)

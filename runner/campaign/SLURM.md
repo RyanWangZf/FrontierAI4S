@@ -20,6 +20,9 @@ The filesystem must support cross-host flock and atomic rename.
 Supply a site JSON file with the following fields. Replace the example registry
 with the actual shared registry. Optional fields include partition, account, constraint (the site H100 feature name) and
 external_job_ids (exact strings for independently verified unrelated jobs).
+For a mixed cluster use a `gpu_constraints` mapping from each configured
+model to the corresponding Slurm feature name, for example
+`{"H100":"h100","A100":"a100"}` if those names match the site.
 Keep credentials out of these files and use the approved runtime environment.
 
 ```json
@@ -32,7 +35,7 @@ Keep credentials out of these files and use the approved runtime environment.
 ```
 
 Compute nodes need the existing Harbor Docker runner, access to the allocated
-H100 by physical index, a Docker daemon with local volume bind support on
+GPU devices by physical index, a Docker daemon with local volume bind support on
 Lustre, compatible CLI binaries and authentication. Confirm those site-specific
 requirements before live use. A Pyxis-only allocation cannot run this Docker
 backend. Validate a short paid smoke on each harness and a real allocation
@@ -44,7 +47,7 @@ Only the following **follow** command starts a chain. Run it on the login
 node in a persistent, supervised shell when authorized. Keep the command
 running. It only manages Slurm and small records. It starts one compute worker
 at a time using `srun --nodes=1 --ntasks=1 --gres=gpu:1 --time=4:00:00`.
-The request also includes the task’s declared development CPUs and memory.
+For other profiles the GPU count follows `compute.gpus`. The request also includes the task’s declared development CPUs and memory.
 A controller restart uses the same command and reconnects to the recorded job.
 
 ```bash

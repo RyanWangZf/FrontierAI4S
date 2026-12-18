@@ -35,6 +35,7 @@ timeout_sec = 43200.0
 [verifier.environment]
 network_mode = "no-network"
 gpus = 1
+gpu_types = ["H100"]
 cpus = 10
 memory_mb = 22528
 storage_mb = 131072

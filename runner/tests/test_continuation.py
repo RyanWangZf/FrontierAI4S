@@ -164,7 +164,7 @@ class SegmentTests(unittest.TestCase):
     def test_controller_restart_and_terminal_stop(self):
         registry = self.root / "registry"
         registry.mkdir()
-        site = dict(root=str(registry), max_nodes=4)
+        site = dict(root=str(registry), max_nodes=4, max_gpus=4, gpus_per_node=8)
         name = "test-run"
         state = self.root / "results" / name / "slurm"
         calls = []
@@ -189,7 +189,7 @@ class SegmentTests(unittest.TestCase):
             return dict(name=job_name, id=str(number))
 
         with patch.object(slurm, "LUSTRE", self.root), patch.object(slurm, "selected",
-                return_value=([], dict(task="surface-code-decoding"))), patch.object(slurm.campaign, "freeze"), \
+                return_value=([], dict(task="surface-code-decoding", gpus=1, gpu_type="H100"))), patch.object(slurm.campaign, "freeze"), \
              patch.object(scheduler, "run", side_effect=fake_schedule), patch.dict(os.environ, SLURM_JOB_ID=""):
             with self.assertRaises(InterruptedError):
                 slurm.follow(self.root, {}, name, site)
@@ -229,7 +229,7 @@ class SegmentTests(unittest.TestCase):
                            stop_threshold_usd=.95, budget_valid=reason == "api_budget", elapsed_seconds=50))
             (result / "budget-usage.jsonl").write_text(json.dumps(segment)+"\n")
 
-        with patch.object(slurm, "selected", return_value=([], dict(task="example"))), \
+        with patch.object(slurm, "selected", return_value=([], dict(task="example", gpus=1, gpu_type="H100"))), \
              patch.object(slurm.campaign, "freeze"), patch.object(slurm.campaign, "check_gpu"), \
              patch.object(slurm.campaign, "preflight", side_effect=lambda *a: {}), \
              patch.object(subprocess, "run", side_effect=fake_runner):

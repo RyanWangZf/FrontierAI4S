@@ -33,6 +33,8 @@ network_mode = "no-network"
 timeout_sec = 72000.0           # bound: one wave, bounded replays, one rerun of a stalled episode
 
 [verifier.environment]
+gpus = 1
+gpu_types = ["H100"]
 # One single-threaded worker per sealed episode (105) plus two CPUs for the supervisor and policy
 # processes, so the suite runs in one wave.
 cpus = 112
