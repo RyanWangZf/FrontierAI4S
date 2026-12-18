@@ -50,6 +50,8 @@ Then `runner/selftest.sh`.
 
 ## Running
 
+See [compute profiles](COMPUTE.md) for the default one-H100 setup and custom GPU allocations.
+
 ### 80-run inference comparison
 
 Start with the [batch workflow](campaign/README.md) and

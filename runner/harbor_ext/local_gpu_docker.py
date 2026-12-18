@@ -2,7 +2,7 @@
 
 Harbor 0.23's `docker` environment reports no GPU capability, so every task whose task.toml asks
 for GPUs is refused, and `--extra-docker-compose` overlays are not applied to a separate verifier.
-The campaign profile overrides task defaults. GPU-enabled sidecars share the selected devices.
+The compute profile overrides task defaults. GPU-enabled sidecars share the selected devices.
     HARBOR_GPU_COUNT=1              allocation size for this run
     HARBOR_GPU_TYPE=H100            required GPU model in the task container
 

@@ -1,8 +1,8 @@
 # Task budgets and data
 
 All tracks default to 1× H100 for both development and scoring. The table shows the
-time-based development setup. See [compute profiles](../runner/campaign/README.md#compute-profiles)
-for alternative hardware and inference-budget campaigns. `runner/prepare.sh` prepares the data; each task's
+time-based development setup. See [compute profiles](../runner/COMPUTE.md)
+for alternative hardware and inference budgets. `runner/prepare.sh` prepares the data; each task's
 `environment/data/MATERIALIZE.md` describes its release.
 
 | task | what the agent develops | budget | data |

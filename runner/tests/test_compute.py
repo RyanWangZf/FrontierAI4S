@@ -13,47 +13,47 @@ from unittest.mock import patch
 
 RUNNER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RUNNER))
-from campaign import batch, core
+import compute
+
+TASKS = RUNNER.parent / "tasks"
 from harbor_ext import budget
 from harbor_ext.gpu_overlay import gpu_overlay
 
 
 class ComputeTests(unittest.TestCase):
     def setUp(self):
-        self.cfg = json.loads((RUNNER / "campaign/campaign.json").read_text())
+        self.cfg = json.loads((RUNNER / "compute.json").read_text())
 
     def test_defaults_and_legacy(self):
-        for task in core.TASKS.glob("*/task.toml"):
+        for task in TASKS.glob("*/task.toml"):
             spec = tomllib.loads(task.read_text())
             for env in (spec["environment"], spec["verifier"]["environment"]):
                 self.assertEqual((env["gpu_types"], env["gpus"]), (["H100"], 1), task)
-        rows = batch.queue(self.cfg, "all")
-        self.assertEqual(len(rows), 80)
-        self.assertEqual({(r["gpu_type"], r["gpus"], r["verifier_gpu_type"], r["verifier_gpus"])
-                          for r in rows}, {("H100", 1, "H100", 1)})
-        del self.cfg["compute"]
-        self.assertEqual(rows, batch.queue(self.cfg, "all"))
-        self.cfg["gpu_hourly_usd"] = "2.50"
-        self.assertEqual(rows, batch.queue(self.cfg, "all"))
+        expected = self.cfg["compute"]
+        self.assertEqual(compute.compute_profile({}), expected)
+        self.assertEqual(compute.compute_profile({"gpu_hourly_usd": "2.50"}), expected)
 
     def test_alternate_profile(self):
         self.cfg["compute"] = dict(gpu_type="A100", gpus=2, gpu_hourly_usd="1.25")
-        rows = batch.queue(self.cfg, "all")
-        self.assertTrue(all(r["verifier_gpus"] == r["gpus"] == 2 for r in rows))
-        self.assertTrue(all(r["verifier_gpu_type"] == r["gpu_type"] == "A100" for r in rows))
+        profile = compute.compute_profile(self.cfg)
         with patch.object(subprocess, "check_output", return_value="NVIDIA A100-SXM4-80GB\nNVIDIA A100"):
-            core.check_gpu("2,5", "A100", 2)
+            compute.check_gpu("2,5", "A100", 2)
             for gpu in ("2,2", "0", "0,01"):
                 with self.assertRaises(ValueError):
-                    core.check_gpu(gpu, "A100", 2)
+                    compute.check_gpu(gpu, "A100", 2)
             with self.assertRaises(ValueError):
-                core.check_gpu("2,5", "H100", 2)
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, AGY_BIN=sys.executable):
-            env = core.environment(rows[0], Path(tmp), "2,5")
-            self.assertEqual((env["GPUS"], env["GPU_TYPE"], env["GPU_IDS"]), ("2", "A100", "2,5"))
-            cfg = dict(kind="antigravity", trial="test", model=rows[0]["model"], budget="200",
-                       auth_mode="mock", gpu_type=env["GPU_TYPE"], gpus=env["GPUS"],
-                       gpu_rate=env["GPU_HOURLY_RATE_USD"])
+                compute.check_gpu("2,5", "H100", 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "profile.json"
+            config.write_text(json.dumps(self.cfg))
+            env = dict(os.environ, EVAL_ROOT=tmp, COMPUTE_CONFIG=str(config), API_BUDGET_USD="200")
+            values = subprocess.check_output(["bash", "-ec",
+                'source "$1"; echo "$GPU_TYPE $GPUS $GPU_HOURLY_RATE_USD"',
+                "test", RUNNER / "config.sh"], text=True, env=env)
+            self.assertEqual(values.strip(), "A100 2 1.25")
+            cfg = dict(kind="antigravity", trial="test", model="google/gemini-4-neon", budget="200",
+                       auth_mode="mock", gpu_type=profile["gpu_type"], gpus=str(profile["gpus"]),
+                       gpu_rate=profile["gpu_hourly_usd"])
             ledger = budget.Ledger(cfg, tmp)
             ledger.end = ledger.start + 7200
             ledger.write()
@@ -67,7 +67,7 @@ class ComputeTests(unittest.TestCase):
                          ("gpu_hourly_usd", "-1")):
             cfg = dict(self.cfg, compute=dict(self.cfg["compute"], **{key: val}))
             with self.assertRaises((ValueError, budget.AccountingError)):
-                core.plan(cfg)
+                compute.compute_profile(cfg)
 
     @unittest.skipUnless(shutil.which("docker") and importlib.util.find_spec("yaml"),
                          "Compose CLI and PyYAML required")
@@ -76,7 +76,7 @@ class ComputeTests(unittest.TestCase):
             self.skipTest("no Compose CLI")
         with tempfile.TemporaryDirectory() as tmp:
             overlay = Path(tmp) / "override.yaml"
-            for task in sorted(core.TASKS.glob("*/task.toml")):
+            for task in sorted(TASKS.glob("*/task.toml")):
                 for folder in ("environment", "tests"):
                     base = task.parent / folder / "docker-compose.yaml"
                     self.assertTrue(base.is_file(), base)

@@ -13,19 +13,11 @@ accounting. The task files supply the CPU, memory and verifier requirements.
 
 ## Compute profiles
 
-The `compute` object in [campaign.json](campaign.json) sets a common GPU
-allocation for every agent, track and independent verifier. The default is
-one H100 at $2.50 per GPU-hour. To add another tier, copy the campaign
-file, give it a unique name and replace the compute object. This example
-uses an illustrative rate. Supply your approved rate before running.
-
-```json
-{
-  "gpu_type": "A100",
-  "gpus": 1,
-  "gpu_hourly_usd": "1.25"
-}
-```
+The campaign uses the [shared compute profile](../COMPUTE.md) for every
+agent, task and verifier. Copy [campaign.json](campaign.json) and change
+its `compute` object and campaign name to create a separate tier. Campaign
+commands ignore the standalone shell setting `COMPUTE_CONFIG` so that the
+frozen profile always matches the actual run.
 
 Pass the copy with `--config` for preparation, launch, status and scoring.
 For a multi-GPU tier, increase `gpus` and supply distinct indices such as

@@ -39,6 +39,16 @@ class BatchTests(unittest.TestCase):
         self.config["inference_usd"] = "0.50"
         self.assertEqual(batch.summary(batch.queue(self.config, "all"))["total_inference_usd"], "40.00")
 
+    def test_compute_profile_reaches_every_run(self):
+        self.config["compute"] = dict(gpu_type="A100", gpus=2, gpu_hourly_usd="1.25")
+        rows = batch.queue(self.config, "all")
+        self.assertEqual({(r["gpu_type"], r["gpus"], r["verifier_gpu_type"], r["verifier_gpus"])
+                          for r in rows}, {("A100", 2, "A100", 2)})
+        with patch.dict(os.environ, AGY_BIN=sys.executable, COMPUTE_CONFIG="unrelated.json"):
+            env = batch.core.environment(rows[0], self.root, "2,5")
+        self.assertNotIn("COMPUTE_CONFIG", env)
+        self.assertEqual((env["GPUS"], env["GPU_TYPE"], env["GPU_HOURLY_RATE_USD"]), ("2", "A100", "1.25"))
+
     def test_prepare_cli(self):
         result = subprocess.run([sys.executable, RUNNER / "campaign", "prepare", "--output", self.root],
                                 check=True, text=True, capture_output=True)

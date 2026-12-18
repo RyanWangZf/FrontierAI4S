@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 
+from compute import check_gpu, compute_profile
 from harbor_ext import budget
 from submission import picks
 
@@ -16,24 +17,6 @@ HERE = Path(__file__).resolve().parents[1]
 TASKS = HERE.parent / "tasks"
 AGENTS = ("neon", "kimi", "glm", "deepseek")
 EFFORTS = ("default", "low", "medium", "high", "xhigh", "max")
-
-
-def compute_profile(config):
-    # Older campaign files supplied only a per-H100 hourly rate.
-    if "compute" not in config:
-        return dict(gpu_type="H100", gpus=1, gpu_hourly_usd=str(
-            budget.decimal(config.get("gpu_hourly_usd", "2.50"), "gpu_hourly_usd")))
-    compute = config["compute"]
-    if ("gpu_hourly_usd" in config or not isinstance(compute, dict)
-            or set(compute) != {"gpu_type", "gpus", "gpu_hourly_usd"}):
-        raise ValueError("set gpu_type, gpus and gpu_hourly_usd together in compute")
-    sku = compute["gpu_type"]
-    if not isinstance(sku, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*", sku):
-        raise ValueError("expected a GPU model such as H100 or A100")
-    if type(compute["gpus"]) is not int or compute["gpus"] < 1:
-        raise ValueError("compute.gpus must be a positive integer")
-    return dict(compute, gpu_type=sku.upper(), gpu_hourly_usd=str(
-        budget.decimal(compute["gpu_hourly_usd"], "gpu_hourly_usd")))
 
 
 def plan(config):
@@ -80,7 +63,7 @@ def validate(row):
 def environment(row, root, gpu):
     profile = validate(row)
     env = os.environ.copy()
-    for key in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "HARBOR_REFERENCE_PROFILE",
+    for key in ("COMPUTE_CONFIG", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "HARBOR_REFERENCE_PROFILE",
                 "DATA_ENV_FILE", "AGENT_CPUS", "AGENT_MEMORY_MB", "HOURS", "TOTAL_BUDGET_USD",
                 "TOTAL_BUDGET_HEADROOM_USD", "API_BUDGET_HEADROOM_USD"):
         env.pop(key, None)
@@ -121,18 +104,6 @@ def preflight(row, root, gpu):
     return env
 
 
-def check_gpu(gpu, gpu_type="H100", count=1):
-    ids = gpu.split(",")
-    if len(ids) != count or any(not re.fullmatch(r"0|[1-9][0-9]*", i) for i in ids) or len(set(ids)) != count:
-        raise ValueError(f"select {count} distinct numeric GPU indices")
-    names = subprocess.check_output(["nvidia-smi", "-i", gpu, "--query-gpu=name",
-                                     "--format=csv,noheader"], text=True).strip().splitlines()
-    if len(names) != count or any(not re.search(r"\b" + re.escape(gpu_type) + r"\b", n, re.I)
-                                  or "MIG " in n for n in names):
-        raise ValueError(f"expected {count} x {gpu_type} on devices {gpu}, found {names}")
-    return ", ".join(names)
-
-
 def freeze(root, config, rows, *, create=True):
     directory = root / "campaigns" / config["name"]
     path = directory / "manifest.json"
@@ -158,6 +129,7 @@ def score(row, root, policy="all", gpu=None):
         raise ValueError("expected one final submission")
     env = os.environ.copy()
     env.pop("DATA_ENV_FILE", None)
+    env.pop("COMPUTE_CONFIG", None)
     gpu = gpu or env.get("VERIFY_GPU_IDS") or env.get("GPU_IDS") or "0"
     check_gpu(gpu, row["gpu_type"], row["gpus"])
     env.update(VERIFY_GPU_IDS=gpu, GPUS=str(row["gpus"]), GPU_TYPE=row["gpu_type"])

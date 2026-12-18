@@ -23,7 +23,7 @@ the conventions on top of it.
    `/workspace/submission` whenever it likes and scores the snapshot with `tests/` in a separate,
    offline verifier container. The development budget is part of this external setup. It lives in
    `task.toml`, never in the instruction. All tasks default to **1× H100** for development and
-   independent scoring. A [campaign compute profile](runner/campaign/README.md#compute-profiles)
+   independent scoring. A [compute profile](runner/COMPUTE.md)
    can select another GPU model or count. Keep CPU, memory and storage requirements task-specific.
    The time-based reference setup uses 48 hours for development. The inference campaign
    instead tracks a separate inference allowance and reports allocated GPU hours.

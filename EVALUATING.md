@@ -15,7 +15,7 @@ all in this repository or in public data releases; only natural-disease-progress
 
 - **GPUs.** All tasks default to one H100 for research and scoring. Historical runs used one
   H100 for research and task-specific scoring allocations of up to eight GPUs. Use a separate
-  [compute profile](runner/campaign/README.md#compute-profiles) for other hardware.
+  [compute profile](runner/COMPUTE.md) for other hardware.
   Report the GPU type and count alongside results and compare runs within the same profile.
 - **Time.** A session takes 48 h plus a five-minute submission window. The verifier runs afterwards, and its
   time limit ranges from 1 h (surface-code-decoding) to 72 h (crystal-structure-generation; see `[verifier]` in
