@@ -81,20 +81,29 @@ def reconcile(root, config):
                 max_gpus=config["max_gpus"], max_nodes=config["max_nodes"])
 
 
-def launch(root, req, name, command):
+def launch(root, req, name, command, reserve=None):
     work = root / name
     work.mkdir()
     env = os.environ.copy()
     for key, folder in (("XDG_CACHE_HOME", "cache"), ("TMPDIR", "tmp"),
                         ("HF_HOME", "hf"), ("TORCH_HOME", "torch"), ("OUTPUT_DIR", "output")):
-        (work / folder).mkdir()
+        if req.get("smoke"):
+            folder = "tmp"
+        (work / folder).mkdir(exist_ok=True)
         env[key] = str(work / folder)
     (work / "run.sh").write_bytes(base64.b64decode(req["script"]))
     job = dict(name=name, id=None, state="SUBMITTING", gpus=req["gpus"],
                created=datetime.datetime.now().isoformat(timespec="seconds"),
                directory=str(work), command=command)
-    save(work / "record.json", job)
     with (work / "srun.log").open("wb") as log:
+        save(work / "record.json", job)
+        if reserve:
+            try:
+                reserve(name)
+            except Exception:
+                job["state"] = "FAILED"
+                save(work / "record.json", job)
+                raise
         try:
             subprocess.Popen(command, cwd=work, env=env, stdin=subprocess.DEVNULL,
                              stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -152,9 +161,7 @@ def run(req, *, reserve=None):
         command.extend(["bash", "run.sh"])
         if req["action"] == "plan":
             return dict(report, command=command)
-        if reserve:
-            reserve(name)
-        return launch(root, req, name, command)
+        return launch(root, req, name, command, reserve)
 
 
 def main(req):

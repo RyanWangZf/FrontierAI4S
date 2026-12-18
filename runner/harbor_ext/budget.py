@@ -1048,7 +1048,7 @@ class Continuation:
         ledger.log_event(provider="runner", event="segment_resume", previous_job=state["job"])
 
 
-def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
+def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3, drain_at=None):
     directory = Path(cfg["output"]).parent
     ledger = Ledger(cfg, directory)
     proc = None
@@ -1091,6 +1091,8 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
             raise AccountingError("pre-existing Codex session in new budget trial")
         if cfg.get("segment"):
             continuation = Continuation(ledger, meter)
+            if drain_at is not None and cfg["auth_mode"] == "mock":
+                continuation.drain = drain_at
             quick = continuation.quick
             if time.time() >= continuation.drain:
                 raise AccountingError("insufficient allocation time after setup")

@@ -34,16 +34,15 @@ Keep credentials out of these files and use the approved runtime environment.
 }
 ```
 
-Compute nodes need the existing Harbor Docker runner, access to the allocated
+For the default Docker backend, compute nodes need the Harbor runner, access to the allocated
 GPU devices by physical index, a Docker daemon with local volume bind support on
 Lustre, compatible CLI binaries and authentication. Confirm those site-specific
-requirements before live use. A Pyxis-only allocation cannot run this Docker
-backend. Validate a short paid smoke on each harness and a real allocation
+requirements before live use. On Pyxis-only clusters use the [native research backend](PYXIS.md). Validate a short paid smoke on each harness and a real allocation
 transition before scaling. No live scheduler or provider is used in unit tests.
 
 ## Live operation
 
-Only the following **follow** command starts a chain. Run it on the login
+The **follow** command starts a research chain. The separate Pyxis smoke command also submits real jobs. Run it on the login
 node in a persistent, supervised shell when authorized. Keep the command
 running. It only manages Slurm and small records. It starts one compute worker
 at a time using `srun --nodes=1 --ntasks=1 --gres=gpu:1 --time=4:00:00`.

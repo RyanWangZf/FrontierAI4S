@@ -13,7 +13,7 @@ import sys
 import time
 import uuid
 
-from . import core as campaign
+from . import core as campaign, pyxis
 from harbor_ext.budget import AccountingError, digest, decimal
 import slurm_controller as scheduler
 from slurm_resources import allocation
@@ -34,6 +34,8 @@ def shared(path):
 
 
 def selected(config, name):
+    if config == pyxis.SMOKE and name == pyxis.NAME:
+        return [pyxis.ROW], pyxis.ROW
     rows = campaign.plan(config)
     for agent in campaign.AGENTS:
         campaign.validate(next(row for row in rows if row["agent"] == agent))
@@ -67,7 +69,8 @@ def worker(root, config, name, number):
         from datetime import datetime
         stamp = subprocess.check_output(["squeue", "-h", "-j", job, "-o", "%e"], text=True)
         end = int(datetime.fromisoformat(stamp.strip()).timestamp())
-    if end <= time.time() + 900 or end > time.time() + 14400 + 5:
+    smoke = config == pyxis.SMOKE
+    if end <= time.time() + (60 if smoke else 900) or end > time.time() + 14400 + 5:
         raise ValueError("unexpected allocation end time")
     rows, row = selected(config, name)
     out = root / "results" / name
@@ -78,11 +81,20 @@ def worker(root, config, name, number):
             or current.get("id") not in (None, job)
             or current.get("done") or chain["config"] != config):
         raise ValueError("unexpected or stale allocation")
-    campaign.freeze(root, config, rows, create=False)
+    spec = chain.get("pyxis")
+    if not smoke:
+        campaign.freeze(root, config, rows, create=False)
     campaign.check_gpu(gpu, row["gpu_type"], row["gpus"])
-    env = campaign.preflight(row, root, gpu)
+    if smoke:
+        if not spec:
+            raise ValueError("missing Pyxis smoke configuration")
+        env = os.environ.copy()
+    elif spec:
+        env = campaign.environment(row, root, gpu)
+    else:
+        env = campaign.preflight(row, root, gpu)
     physical = f"{name}-seg{number:04d}"
-    segment = dict(number=number, job=job, stop_epoch=end-600,
+    segment = dict(number=number, job=job, stop_epoch=end-(30 if smoke else 600),
                    previous_sha256=chain.get("checkpoint"))
     previous = ""
     if number > 1:
@@ -99,8 +111,11 @@ def worker(root, config, name, number):
                FRONTIER_SLURM_MEMORY_MB=str(actual["memory_mb"] or 0))
     scheduler.save(state / f"start-{number}.json", dict(segment, host=socket.gethostname(),
                                                         gpu=gpu, trial=physical, allocation=actual))
-    subprocess.run([HERE / "run.sh", row["task"], physical], env=env, check=True)
     result = root / "results" / physical
+    if spec:
+        pyxis.run(spec, row, env, state, result, segment, previous, smoke)
+    else:
+        subprocess.run([HERE / "run.sh", row["task"], physical], env=env, check=True)
     report = read(result / "budget.json")
     if report["trial"] != name or report["segment"] != segment:
         raise ValueError("wrong trial or job")
@@ -158,7 +173,13 @@ def follow(root, config, name, site):
         raise ValueError("configure the existing shared Slurm registry")
     if (root / "trials" / name).exists() or (root / ".budget-trials" / name).exists():
         raise ValueError("standalone trial name already consumed")
-    campaign.freeze(root, config, rows)
+    smoke = config == pyxis.SMOKE
+    spec = pyxis.settings(site, row["task"], shared)
+    if smoke:
+        if not spec or spec.get("mounts"):
+            raise ValueError("smoke requires Pyxis without external inputs")
+    else:
+        campaign.freeze(root, config, rows)
     out = root / "results" / name
     state = out / "slurm"
     if not out.exists():
@@ -169,18 +190,19 @@ def follow(root, config, name, site):
         state.mkdir()
         (state / "workspace").mkdir()
         (state / "sessions").mkdir()
-        # The parent remains private. Task images can run as a non-root UID.
-        (state / "sessions").chmod(0o777)
         research = root / "research" / name
         research.mkdir(parents=True)
-        research.chmod(0o777)
-        scheduler.save(state / "chain.json", dict(config=config, jobs=[], finished=False,
+        if not spec:
+            # Docker images may use a different UID. Pyxis uses the caller's UID.
+            (state / "sessions").chmod(0o777)
+            research.chmod(0o777)
+        scheduler.save(state / "chain.json", dict(config=config, jobs=[], finished=False, pyxis=spec,
                        workspace=(state / "workspace").stat().st_ino, registry=site["root"]))
     with (state / "controller.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         chain = read(state / "chain.json")
-        if chain["config"] != config or chain["registry"] != site["root"]:
-            raise ValueError("changed campaign or admission registry")
+        if chain["config"] != config or chain["registry"] != site["root"] or chain.get("pyxis") != spec:
+            raise ValueError("changed campaign, backend, image, mounts or admission registry")
         while not chain["finished"]:
             jobs = chain["jobs"]
             if jobs and not jobs[-1].get("done"):
@@ -191,11 +213,13 @@ def follow(root, config, name, site):
                     last.update(id=record["id"])
                     scheduler.save(state / "chain.json", chain)
                 if record["state"] not in scheduler.TERMINAL:
-                    time.sleep(30)
+                    time.sleep(3 if smoke else 30)
                     continue
                 advance(chain, state, record)
                 continue
             number = len(jobs) + 1
+            if smoke and number > 2:
+                raise ValueError("smoke must finish in two allocations")
             if number > 1:
                 checkpoint = root / "results" / f"{name}-seg{number-1:04d}" / "agent/continuation.json"
                 if not checkpoint.is_file() or not chain["checkpoint"]:
@@ -207,7 +231,8 @@ def follow(root, config, name, site):
             def reserve(job_name):
                 jobs.append(dict(name=job_name, number=number))
                 scheduler.save(state / "chain.json", chain)
-            result = scheduler.run(dict(action="submit", experiment=request, minutes=240, gpus=row["gpus"],
+            result = scheduler.run(dict(action="submit", experiment=request, smoke=smoke,
+                                        minutes=8 if smoke else 240, gpus=row["gpus"],
                                         script=base64.b64encode((script+"\n").encode()).decode(),
                                         config=site), reserve=reserve)
             if result.get("blocked") and jobs and not jobs[-1].get("done") and result.get("name"):
@@ -227,7 +252,7 @@ def follow(root, config, name, site):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["plan", "follow", "worker"])
+    parser.add_argument("action", choices=["plan", "follow", "worker", "smoke"])
     parser.add_argument("--config", type=Path, default=HERE / "campaign/campaign.json")
     parser.add_argument("--site", type=Path)
     parser.add_argument("--root", type=Path)
@@ -244,7 +269,7 @@ def main():
     os.umask(0o077)
     print(socket.gethostname(), Path.cwd(), flush=True)
     shared(HERE)
-    if not args.root or (args.action == "follow" and not args.site):
+    if not args.root or (args.action != "worker" and not args.site):
         parser.error("provide --root and, for follow, --site")
     root = shared(args.root)
     os.environ["EVAL_ROOT"] = str(root)
@@ -254,7 +279,13 @@ def main():
         config = read(root / "results" / args.run / "slurm/chain.json")["config"]
         worker(root, config, args.run, args.number)
     else:
-        follow(root, read(args.config), args.run, read(args.site))
+        if args.action == "smoke":
+            if args.run != pyxis.NAME:
+                raise ValueError(f"use --run {pyxis.NAME}")
+            follow(root, pyxis.SMOKE, args.run, read(args.site))
+            pyxis.verify_smoke(root)
+        else:
+            follow(root, read(args.config), args.run, read(args.site))
 
 
 def cli():

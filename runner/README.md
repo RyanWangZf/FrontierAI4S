@@ -17,7 +17,10 @@ task's own verifier.
 | `Dockerfile.runner`, `Dockerfile.prepare` | the Harbor runner image and the data-preparation image |
 | `harbor_ext/` | Harbor extensions: GPU-aware Docker environment, the continuing Codex, Claude Code and Antigravity agents, the copy agent |
 
-## Setup
+For Slurm clusters without Docker, see the [Pyxis research backend and offline-model
+smoke](campaign/PYXIS.md). Official scoring still uses the independent verifier.
+
+## Docker setup
 
 1. **Docker.** Install Docker with the NVIDIA container toolkit. The scripts call `sudo -n docker`; override with `DOCKER=docker`.
 2. **Runner image.** `docker build -f runner/Dockerfile.runner -t harbor-runner:0.23.0-bx runner`

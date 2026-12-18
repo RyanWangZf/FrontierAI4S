@@ -172,10 +172,12 @@ def main():
             chain = out / "slurm/chain.json"
             job = {}
             if chain.exists():
-                jobs = json.loads(chain.read_text())["jobs"]
+                chain_data = json.loads(chain.read_text())
+                jobs = chain_data["jobs"]
                 if jobs:
                     job = jobs[-1]
-                    active = root / "trials" / f"{row['name']}-seg{len(jobs):04d}" / "agent/budget.json"
+                    folder = "results" if chain_data.get("pyxis") else "trials"
+                    active = root / folder / f"{row['name']}-seg{len(jobs):04d}" / "agent/budget.json"
                     if not job.get("done") and active.exists():
                         ledger = active
             if not ledger.exists():

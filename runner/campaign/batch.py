@@ -67,7 +67,7 @@ def write_plan(rows, folder):
         f.write("\n")
 
 
-def blockers(rows, root):
+def blockers(rows, root, site=None):
     """Read only metadata. Docker and device checks belong on the compute node."""
     errors = []
     for agent in core.AGENTS:
@@ -86,6 +86,12 @@ def blockers(rows, root):
     else:
         envs = Path(os.environ.get("ENVS_DIR") or root / "envs")
         for task in sorted({r["task"] for r in rows}):
+            if site and site.get("backend", "docker") != "docker":
+                try:
+                    slurm.pyxis.settings(site, task, slurm.shared)
+                except (KeyError, ValueError, OSError, TypeError) as exc:
+                    errors.append(f"{task} Pyxis configuration: {exc}")
+                continue
             path = envs / (task + ".env")
             if not path.is_file() or not os.access(path, os.R_OK):
                 errors.append(f"missing readable {path}")
@@ -170,7 +176,7 @@ def main():
         parser.error("select --batch first, remaining or all")
     config = slurm.read(args.config)
     rows = queue(config, args.batch or "all")
-    errors = blockers(rows, args.root)
+    errors = blockers(rows, args.root, slurm.read(args.site) if args.site else None)
     if args.output:
         write_plan(rows, args.output)
     print(json.dumps(dict(**summary(rows), blockers=errors, parallel=args.parallel,

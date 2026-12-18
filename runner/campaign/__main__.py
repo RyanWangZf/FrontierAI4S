@@ -16,7 +16,7 @@ def cli():
         if action in ("prepare", "preflight", "launch"):
             from campaign import batch
             batch.main()
-        elif action == "follow":
+        elif action in ("follow", "smoke"):
             slurm.main()
         else:
             core.main()
