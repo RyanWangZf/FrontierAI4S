@@ -91,6 +91,8 @@ class CampaignTests(unittest.TestCase):
         (self.root / "envs").mkdir()
         (self.root / "envs" / "mock.env").touch()
         with patch.dict(os.environ, dict(HOME=str(self.root), DOCKER=str(docker), CLAUDE_BIN=str(docker),
+                        PATH=str(Path(sys.executable).parent) + os.pathsep + os.defpath,
+                        TMPDIR=str(self.root), PYTHONDONTWRITEBYTECODE="1",
                         KIMI_API_KEY="fixture-secret", HOURS="1", TOTAL_BUDGET_USD="25",
                         CLAUDE_CODE_OAUTH_TOKEN="other-secret"), clear=True):
             env = campaign.environment(self.row, self.root, "3")

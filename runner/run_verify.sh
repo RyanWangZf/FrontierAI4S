@@ -6,6 +6,10 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/config.sh"
 name=$1; task=$2; pkg=$(cd "$3" && pwd)
+if [[ ${RUNNER_BACKEND:-docker} == apptainer ]]; then
+  export GPU_IDS="${VERIFY_GPU_IDS:-${GPU_IDS:-0}}" ENVS_DIR
+  exec python3 "$HARNESS_DIR/apptainer_backend.py" verify "$task" "$name" "$pkg"
+fi
 data_env="${DATA_ENV_FILE:-$ENVS_DIR/$task.env}"
 "$HARNESS_DIR/stage_sealed.sh" "$TASKS_DIR/$task"   # sealed verifier files (SEALED_DIR), checked by hash
 mkdir -p "$EVAL_ROOT/trials-verify" "$EVAL_ROOT/research/$name"

@@ -19,6 +19,11 @@ import subprocess
 import sys
 import time
 
+CODEX_CONTINUE_PROMPT = (
+    "Continue the research. There is no end point: pick up from your research notes and the latest "
+    "results, run the next experiment, and keep the submission up to date with the strongest "
+    "replayable candidate."
+)
 PRICE_VERSION = "openai-standard-2026-12-03-30m"
 CLAUDE_PRICE_VERSION = "anthropic-standard-2026-12-03"
 AGY_PRICE_VERSION = "google-gemini-standard-2026-12-04"
@@ -669,6 +674,8 @@ class CodexMeter:
                     if payload.get("service_tier") not in (None, "default", "standard", "auto"):
                         raise AccountingError("unsupported Codex service tier")
                     self.model = model_id(model)
+                    if self.ledger.cfg.get("codex_binary") and self.model != model_id(self.ledger.cfg["model"]):
+                        raise AccountingError("unexpected Codex model")
                 elif obj.get("type") == "event_msg" and payload.get("type") == "model_reroute":
                     raise AccountingError("Codex model rerouted; cannot attribute all API usage")
                 elif obj.get("type") == "event_msg" and payload.get("type") == "token_count":
@@ -886,14 +893,14 @@ def stop_children(proc):
             break
 
 
-def check_cli(kind, *, total=False):
+def check_cli(kind, *, total=False, codex_binary="codex"):
     """Record actual CLI version; validate capabilities rather than a release pin.
 
     Help checks are non-billable. The live meters validate usage shape and
     reconciliation separately; advertised flags alone are not proof of compatible
     accounting semantics.
     """
-    binary = {"codex": "codex", "claude-code": "claude",
+    binary = {"codex": codex_binary, "claude-code": "claude",
               "antigravity": str(Path.home() / ".local/bin/agy")}[kind]
     result = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=30, check=True)
     match = re.search(r"\b\d+\.\d+\.\d+(?:[-+][\w.\-]+)?\b", result.stdout + " " + result.stderr)
@@ -936,7 +943,8 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
     previous = {sig: signal.signal(sig, interrupted) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
         enable_subreaper()
-        ledger.version = check_cli(cfg["kind"], total=ledger.budget_kind == "total")
+        ledger.version = check_cli(cfg["kind"], total=ledger.budget_kind == "total",
+                                   codex_binary=cfg.get("codex_binary", "codex"))
         ledger.write()
         if cfg["kind"] == "claude-code":
             meter = ClaudeMeter(ledger, cfg["output"])

@@ -10,6 +10,13 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/config.sh"
 name=$1; task=$2; hours=${3-${HOURS:-}}
+if [[ ${RUNNER_BACKEND:-docker} == apptainer ]]; then
+  [[ $AGENT_KIND == codex && -n $API_BUDGET_USD && -z $hours && -z $TOTAL_BUDGET_USD && $GRACE_SECONDS == 0 ]] ||
+    { echo "Apptainer requires Codex API budget mode without hours, total budget or grace" >&2; exit 1; }
+  export CODEX_MODEL CODEX_REASONING CODEX_AUTH_JSON API_BUDGET_USD GPU_HOURLY_RATE_USD ENVS_DIR
+  export GPU_IDS="${GPU_IDS:-0}" DEFER_SCORING="${DEFER_SCORING:-1}"
+  exec python3 "$HARNESS_DIR/apptainer_backend.py" run "$task" "$name"
+fi
 research_seconds=$(resolve_research_seconds "$hours")
 if budget_enabled; then
   [[ "$name" =~ ^[a-zA-Z0-9_.-]+$ && "$name" != "." && "$name" != ".." ]] || { echo "Invalid budget trial name" >&2; exit 1; }

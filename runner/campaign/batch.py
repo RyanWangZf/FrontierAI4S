@@ -1,4 +1,4 @@
-"""Plan a comparison and run trials sequentially on a local Docker GPU host."""
+"""Plan a comparison and run trials sequentially on a local GPU host."""
 import argparse
 import csv
 from decimal import Decimal
@@ -31,7 +31,7 @@ def queue(config, batch):
     if FIRST_TRACK not in resources:
         raise ValueError("first track is missing")
     # Interleave agents so each track has four comparable runs.
-    rows.sort(key=lambda r: (r["task"] != FIRST_TRACK, r["task"], core.AGENTS.index(r["agent"])))
+    rows.sort(key=lambda r: (r["task"] != FIRST_TRACK, r["task"], (core.AGENTS + ("codex",)).index(r["agent"])))
     result = []
     for index, row in enumerate(rows, 1):
         group = "first" if row["task"] == FIRST_TRACK else "remaining"
@@ -46,7 +46,7 @@ def summary(rows):
     cap = Decimal(rows[0]["inference_usd"])
     return dict(runs=len(rows), tracks=len({r["task"] for r in rows}), gpus_per_run=rows[0]["gpus"], gpu_type=rows[0]["gpu_type"],
                 inference_usd_per_run=str(cap), total_inference_usd=str(cap * len(rows)),
-                per_agent_usd={a: str(cap * sum(r["agent"] == a for r in rows)) for a in core.AGENTS})
+                per_agent_usd={a: str(cap * sum(r["agent"] == a for r in rows)) for a in dict.fromkeys(r["agent"] for r in rows)})
 
 
 def write_plan(rows, folder):
@@ -67,7 +67,7 @@ def write_plan(rows, folder):
 def blockers(rows, root):
     """Check configuration and data paths without requiring a GPU or Docker."""
     errors = []
-    for agent in core.AGENTS:
+    for agent in dict.fromkeys(r["agent"] for r in rows):
         row = next(r for r in rows if r["agent"] == agent)
         missing = [k for k in ("model", "reasoning", "base_url", "edition", "source", "input", "output")
                    if k in row and not row[k].strip()]
@@ -83,7 +83,7 @@ def blockers(rows, root):
     else:
         envs = Path(os.environ.get("ENVS_DIR") or root / "envs")
         for task in sorted({r["task"] for r in rows}):
-            path = envs / (task + ".env")
+            path = envs / (task + (".apptainer.json" if rows[0].get("backend") == "apptainer" else ".env"))
             if not path.is_file() or not os.access(path, os.R_OK):
                 errors.append(f"missing readable {path}")
     return errors
@@ -112,7 +112,8 @@ def launch(args, config, rows):
             return
         core.check_gpu(args.gpu, pending[0]["gpu_type"], pending[0]["gpus"])
         # Check every selected provider before spending on the first one.
-        for row in {r["agent"]: r for r in pending}.values():
+        checks = pending if pending[0].get("backend") == "apptainer" else {r["agent"]: r for r in pending}.values()
+        for row in checks:
             core.preflight(row, root, args.gpu)
         core.freeze(root, config, core.plan(config))
         for row in pending:

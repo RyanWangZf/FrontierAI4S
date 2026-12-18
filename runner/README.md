@@ -17,6 +17,8 @@ task's own verifier.
 | `Dockerfile.runner`, `Dockerfile.prepare` | the Harbor runner image and the data-preparation image |
 | `harbor_ext/` | Harbor extensions: GPU-aware Docker environment, the continuing Codex, Claude Code and Antigravity agents, the copy agent |
 
+For a local Linux GPU machine with Apptainer and Codex, see the [Apptainer backend](APPTAINER.md).
+
 ## Docker setup
 
 1. **Docker.** Install Docker with the NVIDIA container toolkit. The scripts call `sudo -n docker`; override with `DOCKER=docker`.

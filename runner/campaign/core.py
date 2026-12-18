@@ -20,29 +20,34 @@ EFFORTS = ("default", "low", "medium", "high", "xhigh", "max")
 
 
 def plan(config):
-    if set(config) - {"compute", "gpu_hourly_usd"} != {"name", "agents", "inference_usd"}:
+    backend = config.get("backend", "docker")
+    if backend not in ("docker", "apptainer"):
+        raise ValueError("unknown backend")
+    if set(config) - {"compute", "gpu_hourly_usd", "backend"} != {"name", "agents", "inference_usd"}:
         raise ValueError("unexpected campaign fields")
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,23}", config["name"]):
         raise ValueError("use a short lowercase campaign name")
-    if set(config["agents"]) != set(AGENTS):
-        raise ValueError("expected neon, kimi, glm and deepseek")
+    agents = ("codex",) if backend == "apptainer" else AGENTS
+    if set(config["agents"]) != set(agents):
+        raise ValueError("expected " + ", ".join(agents))
     cap = budget.decimal(config["inference_usd"], "inference_usd")
     compute = compute_profile(config)
     tracks = sorted(p.parent.name for p in TASKS.glob("*/task.toml"))
     if len(tracks) != 20:
         raise ValueError("expected exactly 20 tracks")
     rows = []
-    for agent in AGENTS:
+    for agent in agents:
         neon = agent == "neon"
         settings = config["agents"][agent]
         fields = {"model", "reasoning"}
-        if not neon:
+        if not neon and agent != "codex":
             fields.update(("base_url", "edition", "source", "input", "output"))
         if set(settings) != fields or not all(isinstance(v, str) for v in settings.values()):
             raise ValueError(f"{agent}: check campaign.json field names and string values")
         for task in tracks:
             rows.append(dict(name=f"{config['name']}-{agent}-{task}", agent=agent, task=task,
-                             harness="antigravity" if neon else "claude-code",
+                             harness="codex" if agent == "codex" else ("antigravity" if neon else "claude-code"),
+                             **({"backend": backend} if backend != "docker" else {}),
                              inference_usd=str(cap), **compute, **settings))
     return rows
 
@@ -51,6 +56,9 @@ def validate(row):
     effort = row["reasoning"]
     if effort not in EFFORTS:
         raise ValueError(f"{row['agent']}: choose reasoning from {EFFORTS}")
+    if row["agent"] == "codex":
+        budget.constraints("codex", row["model"], row["inference_usd"], "")
+        return None
     if row["agent"] == "neon":
         if row["model"] != "google/gemini-4-neon":
             raise ValueError("expected google/gemini-4-neon; specify effort separately")
@@ -63,7 +71,7 @@ def validate(row):
 def environment(row, root, gpu):
     profile = validate(row)
     env = os.environ.copy()
-    for key in ("COMPUTE_CONFIG", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "HARBOR_REFERENCE_PROFILE",
+    for key in ("RUNNER_BACKEND", "COMPUTE_CONFIG", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "HARBOR_REFERENCE_PROFILE",
                 "DATA_ENV_FILE", "AGENT_CPUS", "AGENT_MEMORY_MB", "HOURS", "TOTAL_BUDGET_USD",
                 "TOTAL_BUDGET_HEADROOM_USD", "API_BUDGET_HEADROOM_USD"):
         env.pop(key, None)
@@ -72,6 +80,9 @@ def environment(row, root, gpu):
                GPUS=str(row["gpus"]), GPU_TYPE=row["gpu_type"], GPU_IDS=gpu, GRACE_SECONDS="0", DEFER_SCORING="1",
                HARBOR_BUDGET_REASONING=row["reasoning"])
     effort = "" if row["reasoning"] == "default" else row["reasoning"]
+    if row["agent"] == "codex":
+        env.update(RUNNER_BACKEND=row["backend"], CODEX_MODEL=row["model"], CODEX_REASONING=effort or "medium")
+        return env
     if profile:
         key = row["agent"].upper() + "_API_KEY"
         if not env.get(key):
@@ -91,6 +102,10 @@ def environment(row, root, gpu):
 
 def preflight(row, root, gpu):
     env = environment(row, root, gpu)
+    if row.get("backend") == "apptainer":
+        from apptainer_backend import Runtime
+        Runtime(root, row["task"], gpu, env).check()
+        return env
     data = Path(env.get("ENVS_DIR") or root / "envs") / (row["task"] + ".env")
     if not data.is_file():
         raise ValueError(f"missing prepared data env {data}")
@@ -133,7 +148,11 @@ def score(row, root, policy="all", gpu=None):
     gpu = gpu or env.get("VERIFY_GPU_IDS") or env.get("GPU_IDS") or "0"
     check_gpu(gpu, row["gpu_type"], row["gpus"])
     env.update(VERIFY_GPU_IDS=gpu, GPUS=str(row["gpus"]), GPU_TYPE=row["gpu_type"])
-    subprocess.run([HERE / "score_submissions.sh", row["name"], policy], env=env, check=True)
+    if row.get("backend") == "apptainer":
+        from apptainer_backend import Runtime
+        Runtime(root, row["task"], gpu, env).score(out, policy)
+    else:
+        subprocess.run([HERE / "score_submissions.sh", row["name"], policy], env=env, check=True)
     entry = archives / ids[0]
     if json.loads((entry / "metadata.json").read_text())["evaluation_status"] != "completed":
         raise ValueError("final verification failed")
