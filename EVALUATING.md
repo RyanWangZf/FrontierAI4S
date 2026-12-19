@@ -5,8 +5,9 @@ and the overall number. Use it to test another agent or model.
 
 A run is one agent session on one task. The agent gets the task's data, a reproduced baseline and a development
 evaluation inside an offline container. For 48 hours it keeps improving a model package at `/workspace/submission`.
-After the session, an independent verifier scores the last package on held-out data. Every version the agent
-published is also kept, so the reward can be traced over time.
+The runner archives stable versions as the agent publishes them and saves the final package separately.
+After the session, an independent verifier scores the final package on held-out data. You can score
+earlier versions later to trace reward over time without giving the agent feedback.
 
 Everything here uses the runner in [`runner/`](runner/README.md). Verifiers, held-out labels and sealed seeds are
 all in this repository or in public data releases; only natural-disease-progression needs credentialed data.
@@ -77,13 +78,14 @@ file by file; a prepare step that fails must be fixed, not skipped.
 
 ## 4. Run a session with the standard settings
 
-The published runs used these settings. Keep them, so results are comparable:
+These settings reproduce the published research allocation. The current scoring default is one H100.
+Record the scoring profile when comparing with historical results (section 1).
 
 ```bash
 export HOURS=48 GRACE_SECONDS=300               # 48 h of research, then a 5-minute submission-only window
 export GPUS=1 GPU_IDS=3                         # one H100 per session; a different GPU for each parallel session
 export AGENT_CPUS=22 AGENT_MEMORY_MB=229376     # 22 CPUs, 224 GiB (see below for four tasks)
-export VERIFY_GPU_IDS=                          # scoring may use any GPU; see Resources below
+export VERIFY_GPU_IDS="$GPU_IDS"                # use the same device for scoring, or select an idle one
 
 AGENT_KIND=codex runner/run.sh TASK             # your agent and model (section 5)
 ```
@@ -100,11 +102,34 @@ Claude Code 2.1.319 with `CLAUDE_MODEL=anthropic/claude-fable-5-2 CLAUDE_REASONI
     Select idle devices using `VERIFY_GPU_IDS` (defaults to `GPU_IDS`), or score later.
 - **Runs per pair.** One session per task and agent. If a session fails for an infrastructure reason (lost
   GPUs, a host crash, a full disk), tell us before rerunning it, and keep the failed run's results folder.
-- **Progress.** Watch `$EVAL_ROOT/results/NAME/`: `trial.log`, `snapshot.log` and `snapshots/index.tsv`, which
-  lists every package version the agent published. The agent's own notes are in `$EVAL_ROOT/research/NAME/`.
+- **Progress.** Use a fresh run name. Under `$EVAL_ROOT/results/NAME/`, follow `trial.log` for the session
+  and `submission.log` for captures. Each numbered directory such as `submissions/000001/` contains
+  `code/` and `metadata.json` with the capture time, content hash, submission kind and evaluation status.
+  The agent's notes are in `$EVAL_ROOT/research/NAME/`.
+- **Capture limits.** The Linux watcher deduplicates consecutive identical publications. Rapid replacements
+  can be missed, and a pause during an in-place write can expose an incomplete package. Prefer atomic
+  directory replacement. The runner archives the final collected package even if the watcher missed it.
 - **Stopping a run early.** `docker stop run-NAME`, then remove its `NAME__*` containers and network.
-- **Reward over time.** After the run, `runner/score_snapshots.sh NAME 6` scores 6 evenly spaced snapshots plus
-  the last, and writes `curve.tsv`. Each point is one full verifier run.
+
+### Score archived submissions
+
+By default, `runner/run.sh` scores the final research package and any separate submission-window package.
+To evaluate more versions after the run, replace `NAME` with the run name and choose one command.
+
+```bash
+runner/score_submissions.sh NAME sampled 6  # sample up to six research entries by publication order
+runner/score_submissions.sh NAME all        # evaluate all archived entries
+runner/score_submissions.sh NAME final      # retry final and submission-window entries only
+```
+
+Sampling always includes the final research package and any separate window package. Each newly scored
+entry requires a full verifier run. Completed entries with valid rewards are reused. Check each entry's
+`attempts/` and `verify.log` for failures. The scorer writes `curve.tsv` in the run directory using all
+successfully scored research entries. Window-only entries stay out of the curve. Post-run scoring writes
+results beside each archived package and leaves the top-level `reward.json` unchanged.
+
+For older runs with only `snapshots/`, use `runner/score_snapshots.sh NAME 6`. New runs still use polling
+to recover the research boundary when a submission window is enabled or when `LEGACY_SNAPSHOTS=1`.
 
 ### Scores
 
@@ -112,7 +137,7 @@ Claude Code 2.1.319 with `CLAUDE_MODEL=anthropic/claude-fable-5-2 CLAUDE_REASONI
 - **Overall score.** The equal-weight mean over the 20 tasks of the final reward, each bounded to [0, 1]. A few
   tasks can report a negative `signed_score`; it is drawn on single-task curves but never averaged.
 - **Curves.** Read a task's `curve.tsv` as a step function: each value holds until the next scored point, and the
-  value is 0 before the first published package. The overall curve is the mean of the 20 step functions at each
+  value is 0 before the first scored package. The overall curve is the mean of the 20 step functions at each
   hour.
 - **Submission window.** A package changed in the window is scored apart (`reward-grace.json`). It is not part of
   the 48-hour result.
@@ -150,9 +175,11 @@ Whatever the agent, a valid run:
 
 ## 6. Reporting a run
 
-Pack the results folder (`tar czf NAME.tgz -C $EVAL_ROOT/results NAME`; leave out `snapshots/` if it is too large)
-and send it with the agent and its CLI version, the model and reasoning effort, `HOURS` and `GRACE_SECONDS`, the
-GPU type and count, and anything unusual (restarts, lost GPUs, quota errors, a task you could not prepare).
+Pack the results folder with `tar czf NAME.tgz -C "$EVAL_ROOT/results" NAME`. Keep `submissions/` so each
+score can be matched to its code and metadata. If the archive is too large, arrange a separate transfer
+of the numbered packages and keep the originals. Legacy `snapshots/` can be omitted for runs with
+numbered archives. Report the agent and CLI version, model and reasoning effort, `HOURS`, `GRACE_SECONDS`,
+GPU type and count, scoring policy and any interruptions or missing tasks.
 
 More detail: [runner/README.md](runner/README.md) (setup), [TASK_STANDARD.md](TASK_STANDARD.md) (task format), each
 task's `README.md` and `instruction.md`.
@@ -162,6 +189,6 @@ task's `README.md` and `instruction.md`.
 | Path | Contents |
 | --- | --- |
 | [`tasks/<task>/`](tasks/) | Harbor task instructions, environments, and verifiers |
-| [`runner/`](runner/README.md) | Agent sessions, snapshots, and scoring with Harbor 0.23 |
+| [`runner/`](runner/README.md) | Agent sessions, submission archives, and scoring with Harbor 0.23 |
 | [`docs/`](docs/) | Task budgets, data sources, and README figures |
 | [`TASK_STANDARD.md`](TASK_STANDARD.md) | Task format and workspace, verifier, and data contracts |
