@@ -19,6 +19,11 @@ import subprocess
 import sys
 import time
 
+CODEX_CONTINUE_PROMPT = (
+    "Continue the research. There is no end point: pick up from your research notes and the latest "
+    "results, run the next experiment, and keep the submission up to date with the strongest "
+    "replayable candidate."
+)
 PRICE_VERSION = "openai-standard-2026-12-03-30m"
 CLAUDE_PRICE_VERSION = "anthropic-standard-2026-12-03"
 AGY_PRICE_VERSION = "google-gemini-standard-2026-12-04"
@@ -30,6 +35,7 @@ RATES = {
     "gpt-6-astra": ("10", "1", "12.5", "50"),
     "gpt-6.1-sol": ("2", "0.1", "2.5", "10"),
     "gpt-6.1-terra": ("1", "0.05", "1.25", "5"),
+    "gpt-6.3-astra": ("8", "0.4", "10", "40"),
     "gpt-6.2-astra": ("8", "0.4", "10", "40"),
     "gpt-6.2-sol": ("2", "0.1", "2.5", "10"),
 }
@@ -208,6 +214,8 @@ async def wrap(environment, kind, first, resume, output):
         "gpu_rate": os.environ.get("HARBOR_GPU_HOURLY_RATE_USD", DEFAULT_GPU_HOURLY_RATE if total else ""),
         "gpus": os.environ.get("HARBOR_BUDGET_GPUS", ""),
         "gpu_type": os.environ.get("HARBOR_GPU_TYPE", "H100"),
+        "profile": json.loads(os.environ.get("HARBOR_REFERENCE_PROFILE") or "null"),
+        "reasoning": os.environ.get("HARBOR_BUDGET_REASONING"),
         "budget_kind": "total" if total else "api",
         "seconds": os.environ.get("HARBOR_BUDGET_SECONDS", ""),
         "model": os.environ["HARBOR_BUDGET_MODEL"],
@@ -667,6 +675,8 @@ class CodexMeter:
                     if payload.get("service_tier") not in (None, "default", "standard", "auto"):
                         raise AccountingError("unsupported Codex service tier")
                     self.model = model_id(model)
+                    if self.ledger.cfg.get("codex_binary") and self.model != model_id(self.ledger.cfg["model"]):
+                        raise AccountingError("unexpected Codex model")
                 elif obj.get("type") == "event_msg" and payload.get("type") == "model_reroute":
                     raise AccountingError("Codex model rerouted; cannot attribute all API usage")
                 elif obj.get("type") == "event_msg" and payload.get("type") == "token_count":
@@ -884,14 +894,14 @@ def stop_children(proc):
             break
 
 
-def check_cli(kind, *, total=False):
+def check_cli(kind, *, total=False, codex_binary="codex"):
     """Record actual CLI version; validate capabilities rather than a release pin.
 
     Help checks are non-billable. The live meters validate usage shape and
     reconciliation separately; advertised flags alone are not proof of compatible
     accounting semantics.
     """
-    binary = {"codex": "codex", "claude-code": "claude",
+    binary = {"codex": codex_binary, "claude-code": "claude",
               "antigravity": str(Path.home() / ".local/bin/agy")}[kind]
     result = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=30, check=True)
     match = re.search(r"\b\d+\.\d+\.\d+(?:[-+][\w.\-]+)?\b", result.stdout + " " + result.stderr)
@@ -934,7 +944,8 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
     previous = {sig: signal.signal(sig, interrupted) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
         enable_subreaper()
-        ledger.version = check_cli(cfg["kind"], total=ledger.budget_kind == "total")
+        ledger.version = check_cli(cfg["kind"], total=ledger.budget_kind == "total",
+                                   codex_binary=cfg.get("codex_binary", "codex"))
         ledger.write()
         if cfg["kind"] == "claude-code":
             meter = ClaudeMeter(ledger, cfg["output"])
@@ -1063,7 +1074,8 @@ def main():
         if args.action == "resolve":
             _, _, seconds, _ = resolve_budget(args.kind, args.model, args.budget, args.hours,
                 args.grace, args.headroom, args.codex_version, total=args.total,
-                total_headroom=args.total_headroom, gpu_rate=args.gpu_rate, gpus=args.gpus)
+                total_headroom=args.total_headroom, gpu_rate=args.gpu_rate, gpus=args.gpus,
+                profile=json.loads(os.environ.get("HARBOR_REFERENCE_PROFILE") or "null"))
             if seconds is not None:
                 print(seconds)
             return 0

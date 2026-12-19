@@ -1,5 +1,25 @@
 # runner
 
+## Experiment branch
+
+Use `experiment/unified-runner` for experiment changes. Its comparison base
+`integration/runner-common` includes the separate Docker, archive and pricing
+changes. Keep site configuration, credentials, datasets and results outside Git.
+
+| Workflow | Configuration | Guide |
+| --- | --- | --- |
+| Local Docker | Default runtime and local compute | [Batch planning](campaign/README.md) |
+| Local Apptainer | Top-level `backend` set to `apptainer`, local compute | [Codex trial](APPTAINER.md) |
+| Remote GPU | Docker runtime with `compute.backend` set to `remote-slurm` | [Remote campaigns](campaign/REMOTE.md) and [host CLI](SLURM.md) |
+| Image preparation | Native Docker, optional ARM64 emulation or Enroot export | [Profiles](images/README.md) |
+
+Plan offline with `python3 runner/campaign.py plan`. Remote planning uses
+`python3 runner/campaign.py plan --config runner/campaign/remote.json`.
+Neither command submits a job. The Apptainer runtime and remote compute
+are separate modes. Do not combine them in one campaign.
+
+## Single trial
+
 Runs one agent session on a task with Harbor, then scores what the agent published with the
 task's own verifier.
 
@@ -8,6 +28,7 @@ task's own verifier.
 | `run.sh TASK [NAME]` | one command: session, collection, independent score |
 | [`images/`](images/README.md) | plan, build, export and verify Docker development images |
 | [`data/`](data/README.md) | plan, prepare and verify shared task data |
+| [remote-slurm](SLURM.md) | optional host CLI for Slurm GPU requests with shared GPU and node limits |
 | `prepare.sh TASK DATA_ROOT` | downloads or builds a task's data, writes `$EVAL_ROOT/envs/TASK.env` |
 | `selftest.sh` | install check on a 1-minute task (no GPU): expect reward 1 and a few resumed turns |
 | `submission.py` | automatic filesystem watcher, host archive server and numbered submission metadata |
@@ -19,7 +40,9 @@ task's own verifier.
 | `Dockerfile.runner`, `Dockerfile.prepare` | the Harbor runner image and the data-preparation image |
 | `harbor_ext/` | Harbor extensions: GPU-aware Docker environment, the continuing Codex, Claude Code and Antigravity agents, the copy agent |
 
-## Setup
+For a local Linux GPU machine with Apptainer and Codex, see the [Apptainer backend](APPTAINER.md).
+
+## Docker setup
 
 1. **Docker.** Install Docker with the NVIDIA container toolkit. The scripts call `sudo -n docker`; override with `DOCKER=docker`.
 2. **Runner image.** `docker build -f runner/Dockerfile.runner -t harbor-runner:0.23.0-bx runner`
@@ -54,9 +77,73 @@ Then `runner/selftest.sh`.
 
 See [compute profiles](COMPUTE.md) for the default one-H100 setup and custom GPU allocations.
 
-### Cost-budget-constrained research (optional)
+### 80-run inference comparison
 
-The existing time-only setup is unchanged. For the recommended $200 experiment,
+Start with the [batch workflow](campaign/README.md) and
+[configuration template](campaign/campaign.json). Run
+`python3 runner/campaign prepare --output ./frontier80-plan` for a local
+80-row queue. The first four runs cover all agents on surface-code-decoding.
+The commands below also support individual trials. Plan one run
+per existing track and agent. Neon uses native Antigravity. Kimi, GLM and
+DeepSeek use Claude Code with Anthropic-compatible endpoints. The task trees,
+starting solutions, instructions and verifier protocols stay unchanged.
+
+First inspect the matrix without credentials, Docker or a GPU.
+
+```bash
+python3 runner/campaign.py plan > plan.json
+cp runner/campaign/campaign.json "$EVAL_ROOT/comparison.json"
+```
+
+Edit the copy before launch. Set a unique campaign name and one shared
+`inference_usd` (default 200, giving $4,000 per agent and $16,000 across 80 runs).
+Set the [compute profile](campaign/README.md#compute-profiles) separately.
+The default is one H100 at a reference rate of $2.50 per GPU-hour.
+For each Claude Code route enter the exact unprefixed model ID, trusted HTTPS
+`base_url`, approved pricing `edition`, `source` with observation date and
+rationale, and positive decimal strings `input` and `output` in USD per million
+tokens. All prompt tokens, including cache reads and writes, use the input rate.
+The endpoint must report disjoint token counts, output including reasoning once,
+and the exact model ID in streaming and result usage. Unpriced reroutes and
+inconsistent telemetry invalidate the run. Use a dedicated API key accepted
+by that route via `KIMI_API_KEY`, `GLM_API_KEY` or `DEEPSEEK_API_KEY` in the
+environment. Never put keys in URLs or the config. Use the normal agy auth above.
+
+Set each `reasoning` to `default` or a supported level (low, medium, high,
+xhigh, max). Neon uses the corresponding agy slug suffix. Confirm availability
+with the installed CLI and provider. The first run freezes all four profiles,
+the matrix and Git revision under `$EVAL_ROOT/campaigns/NAME/manifest.json`.
+Use a clean checkout and keep the same revision for scoring. For a small paid
+smoke test use a separate campaign name and a reduced budget.
+
+```bash
+cfg="$EVAL_ROOT/comparison.json"
+python3 runner/campaign.py plan --config "$cfg" > "$EVAL_ROOT/plan.json"
+python3 runner/campaign.py check --config "$cfg" --gpu 0
+# Select one exact name from the plan on the local Docker host.
+trial=frontier80-kimi-atomistic-materials
+python3 runner/campaign.py run --config "$cfg" --run "$trial" --gpu 0
+python3 runner/campaign.py status --config "$cfg"
+# On a host with the task's original verifier resources and shared paths
+python3 runner/campaign.py score --config "$cfg" --run "$trial"
+```
+
+`check` checks configured credentials by presence, binary paths, the local
+runner image, prepared env files and selected GPU identities. It makes no model calls.
+Add `--run NAME` to check one route and track. The launch unit is one trial
+per allocated GPU. The caller handles scheduling and exclusive device assignment.
+Existing trial names cannot restart with fresh spend.
+
+Research and scoring default to one H100 each. `score` evaluates the archives
+independently and publishes the final package's reward. The research GPU clock excludes verification
+and setup. Only API spend drives the cutoff and budget validity. The inherited
+5% reserve signals a stop at $190 for a $200 ceiling. Telemetry can arrive
+late. Overruns are invalid and a strict invoice ceiling requires upstream
+enforcement. Test each real route at a small budget before the full comparison.
+
+### Other cost-budget modes
+
+The existing time-only setup is unchanged. For a combined-cost experiment,
 cap the sum of agent API-equivalent cost and allocated H100 rental time:
 
 ```bash
@@ -89,7 +176,7 @@ cache writes. Its budget mode disables child model agents and fast mode. Claude
 uses raw streaming usage and fixed Anthropic reference prices in both budget
 modes; the native result reconciles token counts only, not dollar estimates.
 Child model agents and fast mode are disabled in budgeted mode.
-Future hosted and local open-weight models use FrontierAI4S-defined token
+Campaign routes for hosted open-weight models use FrontierAI4S-defined token
 reference prices, informed by OpenRouter and frozen per benchmark edition,
 rather than a live provider quote or actual serving GPU rent. This policy
 does not yet add a local-model adapter. Interrupted

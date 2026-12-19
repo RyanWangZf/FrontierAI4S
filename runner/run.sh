@@ -17,6 +17,10 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; source "$here/config.sh"
 task=$1; name=${2:-$task-$AGENT_KIND-$(date -u +%Y%m%d-%H%M%S)}
+if [[ ${RUNNER_BACKEND:-docker} == apptainer ]]; then
+  export DEFER_SCORING="${DEFER_SCORING:-0}"
+  exec "$here/run_trial.sh" "$name" "$task" "${HOURS:-}"
+fi
 research_seconds=$(resolve_research_seconds "${HOURS:-}")
 out="$EVAL_ROOT/results/$name"
 [[ "$name" =~ ^[a-zA-Z0-9_.-]+$ && "$name" != "." && "$name" != ".." ]] || { echo "Invalid trial name" >&2; exit 1; }

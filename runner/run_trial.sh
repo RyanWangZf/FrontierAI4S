@@ -10,6 +10,13 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/config.sh"
 name=$1; task=$2; hours=${3-${HOURS:-}}
+if [[ ${RUNNER_BACKEND:-docker} == apptainer ]]; then
+  [[ $AGENT_KIND == codex && -n $API_BUDGET_USD && -z $hours && -z $TOTAL_BUDGET_USD && $GRACE_SECONDS == 0 ]] ||
+    { echo "Apptainer requires Codex API budget mode without hours, total budget or grace" >&2; exit 1; }
+  export CODEX_MODEL CODEX_REASONING CODEX_AUTH_JSON API_BUDGET_USD GPU_HOURLY_RATE_USD ENVS_DIR
+  export GPU_IDS="${GPU_IDS:-0}" DEFER_SCORING="${DEFER_SCORING:-1}"
+  exec python3 "$HARNESS_DIR/apptainer_backend.py" run "$task" "$name"
+fi
 research_seconds=$(resolve_research_seconds "$hours")
 if budget_enabled; then
   [[ "$name" =~ ^[a-zA-Z0-9_.-]+$ && "$name" != "." && "$name" != ".." ]] || { echo "Invalid budget trial name" >&2; exit 1; }
@@ -40,9 +47,15 @@ if budget_enabled; then
   else
     auth_mode=oauth
   fi
+  if [ -n "${HARBOR_REFERENCE_PROFILE:-}" ]; then
+    endpoint=$(python3 -c 'import json,os; print(json.loads(os.environ["HARBOR_REFERENCE_PROFILE"])["base_url"])')
+    options+=(-e "ANTHROPIC_BASE_URL=$endpoint")
+  fi
   gpu_rate=$GPU_HOURLY_RATE_USD
   if [ -n "$TOTAL_BUDGET_USD" ]; then gpu_rate=${gpu_rate:-2.50}; fi
-  options+=(-e "HARBOR_API_BUDGET_USD=$API_BUDGET_USD" -e "HARBOR_API_BUDGET_HEADROOM_USD=$API_BUDGET_HEADROOM_USD"
+  options+=(-e "HARBOR_REFERENCE_PROFILE=${HARBOR_REFERENCE_PROFILE:-}"
+    -e "HARBOR_BUDGET_REASONING=${HARBOR_BUDGET_REASONING:-}"
+    -e "HARBOR_API_BUDGET_USD=$API_BUDGET_USD" -e "HARBOR_API_BUDGET_HEADROOM_USD=$API_BUDGET_HEADROOM_USD"
     -e "HARBOR_TOTAL_BUDGET_USD=$TOTAL_BUDGET_USD" -e "HARBOR_TOTAL_BUDGET_HEADROOM_USD=$TOTAL_BUDGET_HEADROOM_USD"
     -e "HARBOR_GPU_HOURLY_RATE_USD=$gpu_rate"
     -e "HARBOR_BUDGET_GPUS=${GPUS:-task}" -e "HARBOR_BUDGET_SECONDS=$research_seconds" -e "HARBOR_BUDGET_MODEL=$(budget_model)"
@@ -65,7 +78,7 @@ fi
 $DOCKER run --rm --name "run-$name" $(runner_mounts) "${submit_options[@]}" -w "$EVAL_ROOT" \
   -e PYTHONPATH="$HARNESS_DIR" -e HARBOR_GPU_DEVICE_IDS="${GPU_IDS:-}" -e "HARBOR_GPU_TYPE=$GPU_TYPE" "${cap[@]}" -e HARBOR_SKIP_VERIFIER=1 -e HARBOR_BUILD_NETWORK="${HARBOR_BUILD_NETWORK:-}" \
   "${auth[@]}" "${options[@]}" -e TASK_RESEARCH_DIR="$EVAL_ROOT/research/$name" --env-file "$data_env" \
-  "$RUNNER_IMAGE" "${launcher[@]}" trial start -p "$TASKS_DIR/$task" "${agent[@]}" \
+  "$RUNNER_IMAGE" "${launcher[@]}" trial start -p "${FRONTIER_RESEARCH_TASK:-$TASKS_DIR/$task}" "${agent[@]}" \
   --env harbor_ext.local_gpu_docker:LocalGpuDockerEnvironment "${resources[@]}" \
   "${timeout_args[@]}" \
   --trial-name "$name" --trials-dir "$EVAL_ROOT/trials"

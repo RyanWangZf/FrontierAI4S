@@ -88,9 +88,13 @@ agent_args() {
         --mounts "[{\"type\":\"bind\",\"source\":\"$CODEX_PKG/bin/codex\",\"target\":\"/usr/local/bin/codex\",\"read_only\":true},{\"type\":\"bind\",\"source\":\"$CODEX_PKG/bin/codex-code-mode-host\",\"target\":\"/usr/local/bin/codex-code-mode-host\",\"read_only\":true},{\"type\":\"bind\",\"source\":\"$CODEX_PKG/codex-path/rg\",\"target\":\"/usr/local/bin/rg\",\"read_only\":true}]" \
         --allow-agent-host chatgpt.com --allow-agent-host auth.openai.com --allow-agent-host api.openai.com ;;
     claude-code)
+      local host=api.anthropic.com
+      if [ -n "${HARBOR_REFERENCE_PROFILE:-}" ]; then
+        host=$(python3 -c 'import json,os,urllib.parse; print(urllib.parse.urlsplit(json.loads(os.environ["HARBOR_REFERENCE_PROFILE"])["base_url"]).hostname)') || return 1
+      fi
       printf '%s\n' -a harbor_ext.claude_continue:ContinuingClaudeCode -m "$CLAUDE_MODEL" \
         --mounts "[{\"type\":\"bind\",\"source\":\"$CLAUDE_BIN\",\"target\":\"/usr/local/bin/claude\",\"read_only\":true}]" \
-        --allow-agent-host api.anthropic.com
+        --allow-agent-host "$host"
       [ -n "$CLAUDE_REASONING" ] && printf '%s\n' --agent-kwarg "reasoning_effort=$CLAUDE_REASONING"
       return 0 ;;
     antigravity)
