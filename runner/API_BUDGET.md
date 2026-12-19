@@ -316,3 +316,19 @@ Claude, Codex, and Gemini pricing tables.
 - [Codex app-server protocol](https://learn.chatgpt.com/docs/app-server)
 - [Codex token accounting notes](https://github.com/openai/symphony/blob/main/elixir/docs/token_accounting.md)
 - [OpenAI API spend settings and enforcement delay](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform)
+
+## Optional reference rates for compatible streaming usage
+
+The Python ledger accepts a trusted pricing dictionary in
+`cfg["profile"]` for Claude Code API-only accounting. For example:
+
+```json
+{"model":"model-fixture","base_url":"https://example.org/anthropic","edition":"test","source":"synthetic","input":"2","output":"5"}
+```
+
+Rates are positive decimal strings in USD per million tokens. Input, cache
+reads and cache writes use the input rate. Output uses the output rate.
+The exact model ID must match the stream and final usage report. The ledger
+records the rate source and edition. This accounting interface does not
+configure network routing or credentials. Use it only with a trusted
+launcher that matches the profile to the provider and the actual model.
