@@ -80,7 +80,24 @@ def agy_price_model(model):
     return re.sub(r"-(?:low|medium|high|xhigh|max)$", "", name)
 
 
-def constraints(kind, model, budget, hours, grace="0", headroom="", codex_version=""):
+def reference_rates(profile, model):
+    """Pinned Anthropic-compatible route. All prompt tokens use one reference rate."""
+    if not isinstance(profile, dict) or set(profile) != {
+        "model", "base_url", "edition", "source", "input", "output"
+    }:
+        raise AccountingError("expected model, base_url, edition, source, input and output")
+    if not all(isinstance(v, str) and v.strip() for v in profile.values()):
+        raise AccountingError("fill in every reference profile field with a nonempty string")
+    if model != profile["model"] or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", model):
+        raise AccountingError("reference model must match the exact unprefixed CLI model ID")
+    if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?:/[a-zA-Z0-9_.-]+)*/?", profile["base_url"]):
+        raise AccountingError("expected a credential-free HTTPS provider base URL")
+    i = str(decimal(profile["input"], "input USD/MTok"))
+    o = str(decimal(profile["output"], "output USD/MTok"))
+    return {model: (i, i, i, i, o)}
+
+
+def constraints(kind, model, budget, hours, grace="0", headroom="", codex_version="", profile=None):
     """Resolve legacy time default; codex_version is informational, not a gate."""
     if budget:
         limit = decimal(budget, "API_BUDGET_USD")
@@ -89,7 +106,11 @@ def constraints(kind, model, budget, hours, grace="0", headroom="", codex_versio
             raise AccountingError("API_BUDGET_HEADROOM_USD must be less than API_BUDGET_USD")
         if decimal(grace, "GRACE_SECONDS", allow_zero=True) != 0:
             raise AccountingError("Budget mode requires GRACE_SECONDS=0")
-        if kind == "codex":
+        if profile is not None:
+            if kind != "claude-code":
+                raise AccountingError("reference profiles require Claude Code")
+            reference_rates(profile, model)
+        elif kind == "codex":
             if model_id(model) not in RATES:
                 raise AccountingError("Budget mode requires a priced Codex model")
         elif kind == "claude-code":
@@ -115,10 +136,10 @@ def constraints(kind, model, budget, hours, grace="0", headroom="", codex_versio
 
 def resolve_budget(kind, model, api_budget, hours, grace="0", api_headroom="",
                    codex_version="", *, total="", total_headroom="",
-                   gpu_rate="", gpus="task"):
+                   gpu_rate="", gpus="task", profile=None):
     """Separate API-only and total modes; the latter requires one allocated H100."""
     if total:
-        if api_budget or api_headroom:
+        if api_budget or api_headroom or profile is not None:
             raise AccountingError("TOTAL_BUDGET_USD and API_BUDGET_USD are mutually exclusive")
         if gpus != "1":
             raise AccountingError("TOTAL_BUDGET_USD requires GPUS=1 (one H100)")
@@ -132,7 +153,7 @@ def resolve_budget(kind, model, api_budget, hours, grace="0", api_headroom="",
         raise AccountingError("GPU cost tracking requires an API budget and positive GPUS")
     rate = decimal(gpu_rate, "GPU_HOURLY_RATE_USD") if gpu_rate else ZERO
     limit, reserve, seconds = constraints(kind, model, api_budget, hours, grace,
-                                           api_headroom, codex_version)
+                                           api_headroom, codex_version, profile)
     return limit, reserve, seconds, rate
 
 
@@ -257,7 +278,7 @@ class Ledger:
         if self.report.exists() or self.events.exists():
             raise AccountingError("budget ledger already exists; use a new trial name")
         self.limit, self.reserve, _ = constraints(cfg["kind"], cfg["model"], cfg["budget"],
-                                                  "", headroom=cfg.get("headroom", ""))
+                                                  "", headroom=cfg.get("headroom", ""), profile=cfg.get("profile"))
         self.threshold = self.limit - self.reserve
         self.budget_kind = cfg.get("budget_kind", "api")
         if self.budget_kind not in ("api", "total"):
@@ -341,9 +362,15 @@ class Ledger:
             ),
             "antigravity": (AGY_PRICE_VERSION, AGY_PRICE_SOURCE, AGY_RATES, "implicit cache reads only"),
         }[kind]
+        profile = self.cfg.get("profile")
+        if profile:
+            rates = reference_rates(profile, self.cfg["model"])
+            price_version, price_source = profile["edition"], profile["source"]
+            cache_policy = "all prompt tokens at input rate"
         data = {
-            "schema_version": 1,
+            "reasoning": self.cfg.get("reasoning"),
             "budget_spend_usd": float(spend),
+            "schema_version": 1,
             "trial": self.cfg["trial"],
             "agent_kind": kind,
             "model": self.cfg["model"],
@@ -390,10 +417,11 @@ class Ledger:
         tmp.replace(self.report)
 
 
-def claude_stream_cost(model, usage):
+def claude_stream_cost(model, usage, prices=CLAUDE_STREAM_RATES):
     """Use raw message_start/message_delta usage, not placeholder assistant output."""
-    model = model_id(model)
-    if model not in CLAUDE_STREAM_RATES:
+    if prices is CLAUDE_STREAM_RATES:
+        model = model_id(model)
+    if model not in prices:
         raise AccountingError("unpriced Claude streaming model: " + model)
     def n(key, default=None):
         value = usage.get(key, default)
@@ -401,7 +429,7 @@ def claude_stream_cost(model, usage):
             raise AccountingError("invalid Claude usage: " + key)
         return value
     i, o, read, write = n("input_tokens"), n("output_tokens"), n("cache_read_input_tokens", 0), n("cache_creation_input_tokens", 0)
-    rates = list(map(Decimal, CLAUDE_STREAM_RATES[model]))
+    rates = list(map(Decimal, prices[model]))
     breakdown = usage.get("cache_creation")
     if breakdown is not None:
         short, long = breakdown.get("ephemeral_5m_input_tokens", 0), breakdown.get("ephemeral_1h_input_tokens", 0)
@@ -421,6 +449,8 @@ def claude_stream_cost(model, usage):
     geo = usage.get("inference_geo")
     if geo not in (None, "global", "us"):
         raise AccountingError("unsupported Claude inference geography")
+    if prices is not CLAUDE_STREAM_RATES and geo == "us":
+        raise AccountingError("unpriced provider geography")
     multiplier = Decimal("1.1") if geo == "us" else Decimal(1)
     return (a*i+b*short+c*long+d*read+e*o) * multiplier / 1000000
 
@@ -431,6 +461,9 @@ class ClaudeMeter:
         self.tail = Tail(output)
         self.session = None
         self.result = None
+        profile = ledger.cfg.get("profile")
+        self.prices = reference_rates(profile, ledger.cfg["model"]) if profile else CLAUDE_STREAM_RATES
+        self.provider = profile["base_url"] if profile else "anthropic"
         self.live = True
         self.completed_usage = {}
         self.invocation_usage = {}
@@ -500,12 +533,12 @@ class ClaudeMeter:
         else:
             return
         s = self.stream
-        new_cost = claude_stream_cost(s["model"], s["usage"])
+        new_cost = claude_stream_cost(s["model"], s["usage"], self.prices)
         increment = new_cost-s["cost"]
         # Deltas are cumulative for this message, not additional usage.
         self.ledger.provisional += increment
         s["cost"] = new_cost
-        self.ledger.log_event(provider="anthropic", event="stream_usage", message_id=s["id"],
+        self.ledger.log_event(provider=self.provider, event="stream_usage", message_id=s["id"],
                               model=s["model"], usage=s["usage"], provisional_increment_usd=str(increment))
 
     def native_usage(self, usage):
@@ -513,8 +546,10 @@ class ClaudeMeter:
             raise AccountingError("Claude result lacks per-model usage")
         native = {}
         for name, value in usage.items():
-            model = model_id(value.get("canonicalModel") or name)
-            if model not in CLAUDE_STREAM_RATES:
+            model = value.get("canonicalModel") or name
+            if self.prices is CLAUDE_STREAM_RATES:
+                model = model_id(model)
+            if model not in self.prices:
                 raise AccountingError("unpriced Claude result model: " + model)
             vector = self.usage_vector(value, native=True)
             if value.get("webSearchRequests", 0):
@@ -569,7 +604,7 @@ class ClaudeMeter:
             cost = self.ledger.provisional
             self.ledger.provisional = ZERO
             self.ledger.native_reconciled = True
-            self.ledger.record(cost, provider="anthropic", event="reference_cost_confirmed",
+            self.ledger.record(cost, provider=self.provider, event="reference_cost_confirmed",
                                session=session, model_usage=usage, native_usage_scope=scope,
                                result_index=index,
                                subtype=obj.get("subtype"),
