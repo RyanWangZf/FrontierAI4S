@@ -103,13 +103,16 @@ class GatewayTests(unittest.TestCase):
             path = directory / "responses.sock"
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
-            def request(method, url, **overrides):
+            def request(method, url, *, headers_only=False, **overrides):
                 conn = http.client.HTTPConnection("untrusted.invalid")
                 conn.sock = socket.socket(socket.AF_UNIX)
                 conn.sock.settimeout(5)
                 try:
                     conn.sock.connect(str(path))
-                    conn.request(method, url, json.dumps(dict(self.payload, **overrides)),
+                    # A rejected route can close immediately after the headers.
+                    # Avoid racing that close with a separate HTTP body write.
+                    body = None if headers_only else json.dumps(dict(self.payload, **overrides))
+                    conn.request(method, url, body,
                                  {"Authorization":"untrusted", "X-Test":"value"})
                     response = conn.getresponse()
                     return response.status, response.read()
@@ -119,7 +122,9 @@ class GatewayTests(unittest.TestCase):
             for method, url in (("CONNECT", "untrusted.invalid:443"), ("GET", "/v1/responses"),
                                 ("POST", "/v1/models"), ("POST", "/v1/responses?test"),
                                 ("POST", "https://untrusted.invalid/v1/responses")):
-                self.assertGreaterEqual(request(method, url)[0], 400)
+                with self.subTest(method=method, url=url):
+                    status, _ = request(method, url, headers_only=True)
+                    self.assertEqual(status, 403 if method == "POST" else 501)
             self.assertEqual(request("POST", "/v1/responses", model="other")[0], 403)
             connect.assert_not_called()
             source = connect.return_value.getresponse.return_value
