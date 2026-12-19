@@ -2,9 +2,9 @@
 
 ## Experiment branch
 
-Use `experiment/unified-runner` for experiment changes. Its comparison base
-`integration/runner-common` includes the separate Docker, archive and pricing
-changes. Keep site configuration, credentials, datasets and results outside Git.
+Use `experiment/unified-runner` for experiment changes. Compare this branch
+against `main`, which includes Docker image tools, submission archives and
+reference pricing. Keep site configuration, credentials, datasets and results outside Git.
 
 | Workflow | Configuration | Guide |
 | --- | --- | --- |
