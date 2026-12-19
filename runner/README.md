@@ -6,6 +6,7 @@ task's own verifier.
 | file | role |
 | --- | --- |
 | `run.sh TASK [NAME]` | one command: session, collection, independent score |
+| [`images/`](images/README.md) | plan, build, export and verify Docker development images |
 | [`data/`](data/README.md) | plan, prepare and verify shared task data |
 | `prepare.sh TASK DATA_ROOT` | downloads or builds a task's data, writes `$EVAL_ROOT/envs/TASK.env` |
 | `selftest.sh` | install check on a 1-minute task (no GPU): expect reward 1 and a few resumed turns |
