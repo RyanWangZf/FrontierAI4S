@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Score a saved package with the task's own verifier resources (task.toml GPUs, CPUs, memory,
-# timeout): a copy agent publishes PACKAGE_DIR, then Harbor runs the separate verifier.
+# A copy agent publishes PACKAGE_DIR, then Harbor runs the separate verifier.
+# Use the selected GPU profile and the task timeout.
 # Serialized with a lock so full-resource verifications never overlap.
 #   run_verify.sh NAME TASK PACKAGE_DIR
 set -euo pipefail
@@ -12,7 +12,7 @@ mkdir -p "$EVAL_ROOT/trials-verify" "$EVAL_ROOT/research/$name"
 gpu_options=()
 if [ "$GPUS" != task ]; then gpu_options=(-e "HARBOR_GPU_COUNT=$GPUS"); fi
 exec 9>"$EVAL_ROOT/.verify.lock"; flock 9
-$DOCKER run --rm --name "verify-$name" $(runner_mounts) -v "$pkg:$pkg" -w "$EVAL_ROOT" \
+$DOCKER run --rm --name "verify-$name" $(runner_mounts) -v "$pkg:$pkg:ro" -w "$EVAL_ROOT" \
   -e PYTHONPATH="$HARNESS_DIR" -e HARBOR_GPU_DEVICE_IDS="${GPU_IDS:-}" -e "HARBOR_GPU_TYPE=$GPU_TYPE" "${gpu_options[@]}" \
   -e HARBOR_SKIP_VERIFIER=0 -e HARBOR_COPY_PACKAGE="$pkg" -e HARBOR_BUILD_NETWORK="${HARBOR_BUILD_NETWORK:-}" \
   -e TASK_RESEARCH_DIR="$EVAL_ROOT/research/$name" --env-file "$data_env" \
