@@ -19,11 +19,7 @@ from harbor.agents.installed.codex import Codex
 
 from harbor_ext import budget, trial_options
 
-CONTINUE_PROMPT = (
-    "Continue the research. There is no end point: pick up from your research notes and the latest "
-    "results, run the next experiment, and keep the submission up to date with the strongest "
-    "replayable candidate."
-)
+CONTINUE_PROMPT = budget.CODEX_CONTINUE_PROMPT
 MIN_TURN_SECONDS = 120
 MAX_QUICK_EXITS = 3
 # Codex's ChatGPT connectors (the codex_apps MCP server, e.g. github.fetch_file) reach the internet

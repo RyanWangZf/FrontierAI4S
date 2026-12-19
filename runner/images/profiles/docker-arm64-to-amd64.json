@@ -1,0 +1,12 @@
+{
+  "platform": "linux/amd64",
+  "export": "docker",
+  "emulation": {
+    "image": "moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c",
+    "guest_base": "0x800000000000",
+    "uv_timeout": 600,
+    "pip_timeout": 300,
+    "uv_downloads": 4,
+    "bash_tracks": ["fluid-flow-control"]
+  }
+}
