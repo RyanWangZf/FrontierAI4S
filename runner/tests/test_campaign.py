@@ -44,7 +44,7 @@ class CampaignTests(unittest.TestCase):
         cfg = dict(kind="claude-code", model=profile["model"], profile=profile, gpus="1",
                    budget="200", gpu_rate="2.5", trial="fixture", auth_mode="api-key")
         ledger = budget.Ledger(cfg, self.root)
-        ledger.end = ledger.start + 7200
+        ledger.start, ledger.end = 0.0, 7200.0
         meter = budget.ClaudeMeter(ledger, self.root / "stream")
         meter.begin()
         meter.stream_event(dict(event=dict(type="message_start", message=dict(

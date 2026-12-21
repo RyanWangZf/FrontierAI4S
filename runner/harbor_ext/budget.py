@@ -205,6 +205,7 @@ async def wrap(environment, kind, first, resume, output):
     await environment.upload_file(Path(__file__).resolve(), REMOTE)
     total = os.environ.get("HARBOR_TOTAL_BUDGET_USD", "")
     config = {
+        "remote_snapshot": "/run/remote-slurm/charges.json" if os.getenv("FRONTIER_ELASTIC") == "1" else None,
         "kind": kind,
         "first": first,
         "resume": resume,
@@ -291,6 +292,8 @@ class Ledger:
         self.budget_kind = cfg.get("budget_kind", "api")
         if self.budget_kind not in ("api", "total"):
             raise AccountingError("unknown budget kind")
+        self.snapshot = cfg.get("remote_snapshot")
+        self.remote_gpu = self.held = ZERO
         self.gpu_count = 0
         if self.budget_kind == "total" or cfg.get("gpu_rate"):
             if not re.fullmatch(r"[1-9][0-9]*", cfg.get("gpus", "")):
@@ -320,20 +323,32 @@ class Ledger:
     def elapsed(self):
         return (time.monotonic() if self.end is None else self.end) - self.start
 
+    def update_remote(self):
+        if self.snapshot:
+            state = json.loads(Path(self.snapshot).read_text())
+            self.remote_gpu = decimal(state["gpu_cost_usd"], "GPU spend", allow_zero=True)
+            self.held = decimal(state["reserved_usd"], "GPU reserve", allow_zero=True)
+
     def gpu_cost(self, elapsed=None):
+        if self.snapshot:
+            return self.remote_gpu
         return Decimal(str(self.elapsed() if elapsed is None else elapsed)) * self.gpu_count * self.gpu_rate / 3600
 
     def total_cost(self, elapsed=None):
         return self.cost + self.provisional + self.gpu_cost(elapsed)
 
     def budget_spend(self, elapsed=None):
+        if self.snapshot:
+            self.update_remote()
+            return self.total_cost(elapsed) + self.held
         return self.total_cost(elapsed) if self.budget_kind == "total" else self.cost + self.provisional
 
     @property
     def budget_reason(self):
-        return "total_budget" if self.budget_kind == "total" else "api_budget"
+        return "total_budget" if self.snapshot or self.budget_kind == "total" else "api_budget"
 
     def log_event(self, **event):
+        self.update_remote()
         elapsed = self.elapsed()
         with self.events.open("a") as f:
             f.write(json.dumps({"epoch": time.time(), "turn": self.turn,
@@ -351,17 +366,18 @@ class Ledger:
 
     def checkpoint(self):
         # Record GPU spend even during a long tool call with no API events.
-        if self.gpu_rate and time.monotonic() - self.last_checkpoint >= 10:
+        if (self.snapshot or self.gpu_rate) and time.monotonic() - self.last_checkpoint >= 10:
             self.last_checkpoint = time.monotonic()
             self.log_event(provider="runner", event="gpu_clock")
 
     def write(self):
         kind = self.cfg["kind"]
         elapsed = self.elapsed()
+        self.update_remote()
         gpu = self.gpu_cost(elapsed)
         api = self.cost + self.provisional
         total = api + gpu
-        spend = self.budget_spend(elapsed)
+        spend = total + self.held if self.snapshot else self.budget_spend(elapsed)
         price_version, price_source, rates, cache_policy = {
             "codex": (PRICE_VERSION, PRICE_SOURCE, RATES, "30m"),
             "claude-code": (
@@ -390,9 +406,10 @@ class Ledger:
             "native_reported_api_cost_usd": float(self.native_cost) if self.native_cost is not None else None,
             "native_usage_reconciled": self.native_reconciled,
             "cache_write_reference_policy": cache_policy,
-            "budget_kind": self.budget_kind,
-            "api_budget_usd": float(self.limit) if self.budget_kind == "api" else None,
-            "total_budget_usd": float(self.limit) if self.budget_kind == "total" else None,
+            "budget_kind": "remote_total" if self.snapshot else self.budget_kind,
+            "reserved_usd": float(self.held),
+            "api_budget_usd": float(self.limit) if self.budget_kind == "api" and not self.snapshot else None,
+            "total_budget_usd": float(self.limit) if self.budget_kind == "total" or self.snapshot else None,
             "stop_threshold_usd": float(self.threshold),
             "headroom_usd": float(self.reserve),
             "api_cost_usd": float(api),
@@ -417,7 +434,7 @@ class Ledger:
             "inflight_usage_unreconciled": self.inflight_usage_unreconciled,
             "native_api_cost_reconciled": self.native_reconciled,  # legacy name: token reconciliation only
             "budget_valid": self.complete and spend <= self.limit and self.reason in ("api_budget", "total_budget", "time_limit", "agent_exit"),
-            "cost_basis": "reference token cost; allocated GPU time counts against total mode only",
+            "cost_basis": "Live reference cost including Slurm reservations. See remote-usage.json for settlement." if self.snapshot else "reference token cost; allocated GPU time counts against total mode only",
             "detail": self.detail,
         }
         tmp = self.report.with_suffix(".tmp")

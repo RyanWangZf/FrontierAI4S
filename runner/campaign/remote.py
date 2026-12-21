@@ -1,5 +1,6 @@
 """Local CPU research container with a host-owned, trial-scoped remote-slurm CLI."""
 import base64
+from decimal import Decimal
 from contextlib import contextmanager
 import json
 import os
@@ -9,6 +10,7 @@ import socketserver
 import subprocess
 import tempfile
 import threading
+import time
 import uuid
 
 HERE = Path(__file__).resolve().parents[1]
@@ -27,6 +29,8 @@ def site(row, *, reporting=False):
     for key in ("host", "root", "max_gpus", "max_nodes", "gpus_per_node"):
         if not raw.get(key):
             raise ValueError(f"missing site setting {key}")
+    if "total_usd" in row and not reporting and raw["gpus_per_node"] < row["max_gpus"]:
+        raise ValueError("shared-budget study requires the full trial GPU tier on one node")
     approved = os.getenv("REMOTE_SLURM_CAMPAIGN") or None
     if not reporting and not approved and row["max_gpus"] > min(raw["max_gpus"], raw["max_nodes"] * raw["gpus_per_node"]):
         raise ValueError("requested tier exceeds default limits, supply an approved REMOTE_SLURM_CAMPAIGN")
@@ -46,6 +50,15 @@ def task_files(row, target, research, socket_dir, config):
     shutil.copytree(template / "tests", target / "tests")
     instructions = Path(__file__).with_name("remote_prompt.md").read_text().format(
         max_gpus=row["max_gpus"], per_node=min(row["max_gpus"], config["gpus_per_node"]))
+    if "total_usd" in row:
+        instructions = (
+            f"Your research budget is ${row['total_usd']} shared by model calls and "
+            f"{row['gpu_type']} allocations at ${row['gpu_hourly_usd']} per GPU-hour. "
+            "CPU planning needs no GPUs. You choose job sizes and parallelism. "
+            "Check remote-slurm status for available_usd before each experiment. "
+            "Requested GPU time is reserved until accounting settles. Leave funds "
+            "to inspect results and submit before the 95% cutoff. Publish early. "
+            f"The independent verifier uses {row['gpus']} GPU(s).\n\n" + instructions)
     (target / "instruction.md").write_text(instructions + "\n" + (src / "instruction.md").read_text())
     (target / "local.env").touch()
     shutil.copyfile(template / "Dockerfile", env / "Dockerfile")
@@ -67,7 +80,7 @@ class Handler(socketserver.StreamRequestHandler):
             if not isinstance(argv, list) or not all(isinstance(v, str) and "\0" not in v for v in argv):
                 raise ValueError("expected CLI arguments")
             reply = self.server.call(argv)
-        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        except (ValueError, OSError, KeyError, subprocess.SubprocessError) as exc:
             reply = dict(code=1, output=str(exc))
         self.wfile.write(json.dumps(reply).encode())
 
@@ -87,8 +100,50 @@ def invoke(config_path, argv):
         return dict(code=proc.returncode, output=proc.stdout or proc.stderr)
 
 
+def publish(snapshot, charges):
+    tmp = snapshot.with_suffix(".tmp")
+    tmp.write_text(json.dumps(charges))
+    tmp.replace(snapshot)
+
+
+def metered_call(path, config, row, ledger, out, snapshot, argv):
+    # The single-threaded bridge serializes updates. Slurm separately locks the
+    # registry across launchers and includes outstanding jobs in admission.
+    report = json.loads(ledger.read_text())
+    if report.get("trial") != row["name"] or report.get("budget_kind") != "remote_total":
+        raise ValueError("missing live shared budget")
+    spec = dict(total_usd=row["total_usd"], gpu_hourly_usd=row["gpu_hourly_usd"],
+                api_cost_usd=report["api_cost_usd"])
+    path.write_text(json.dumps(dict(config, shared_budget=spec)))
+    action = argv[0] if argv else ""
+    if action == "submit":
+        try:
+            reply = invoke(path, argv)
+        finally:
+            # A timeout can follow a successful launch. Fail closed until the
+            # controller can confirm the complete set of reservations.
+            try:
+                state = inspect(path)
+                publish(snapshot, state["budget"])
+            except Exception:
+                publish(snapshot, dict(gpu_cost_usd="0", reserved_usd=row["total_usd"]))
+                raise
+    else:
+        reply = invoke(path, argv)
+        if action != "status" or reply["code"]:
+            return reply
+        state = json.loads(reply["output"])
+        publish(snapshot, state["budget"])
+    active = [{k: job.get(k) for k in ("name", "id", "state", "gpus", "minutes")}
+              for job in state.get("active", [])]
+    with (out / "allocation.jsonl").open("a") as stream:
+        stream.write(json.dumps(dict(epoch=time.time(), action=action, code=reply["code"],
+                                     active=active, **state["budget"])) + "\n")
+    return reply
+
+
 @contextmanager
-def bridge(config):
+def bridge(config, *, metering=None):
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
         path = base / "site.json"
@@ -98,6 +153,10 @@ def bridge(config):
         address = public / "socket"
         with socketserver.UnixStreamServer(str(address), Handler) as server:
             server.call = lambda argv: invoke(path, argv)
+            if metering:
+                snapshot = public / "charges.json"
+                publish(snapshot, dict(gpu_cost_usd="0", reserved_usd="0"))
+                server.call = lambda argv: metered_call(path, config, *metering, snapshot, argv)
             address.chmod(0o666)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
@@ -141,10 +200,28 @@ def record_usage(out, row, path):
     hours = state["gpu_seconds"] / 3600
     usage = dict(gpu_hours=hours, gpu_cost_usd=hours * float(row["gpu_hourly_usd"]),
                  usage_complete=state["usage_complete"], active=state["active"], jobs=state["recent"])
+    if "total_usd" in row:
+        report = json.loads((out / "budget.json").read_text())
+        gpu = Decimal(row["gpu_hourly_usd"]) * state["gpu_seconds"] / 3600
+        api = Decimal(str(report["api_cost_usd"]))
+        total = api + gpu
+        valid = (report.get("trial") == row["name"] and report.get("budget_kind") == "remote_total"
+                 and report.get("budget_valid") is True and state["usage_complete"]
+                 and 0 <= api <= total <= Decimal(row["total_usd"]))
+        usage.update(trial=row["name"], api_cost_usd=float(api), total_cost_usd=float(total),
+                     budget_valid=valid, total_usd=row["total_usd"],
+                     compute_share=float(gpu / total) if total else None)
     tmp = out / "remote-usage.tmp"
     tmp.write_text(json.dumps(usage, indent=2))
     tmp.replace(out / "remote-usage.json")
     return usage
+
+
+def require_settled(out, row):
+    path = out / "remote-usage.json"
+    data = json.loads(path.read_text()) if path.is_file() else {}
+    if data.get("trial") != row["name"] or data.get("budget_valid") is not True:
+        raise ValueError(f"{row['name']}: incomplete or invalid shared budget, check status --refresh")
 
 
 def refresh(row, root):
@@ -167,7 +244,11 @@ def run(row, env):
         raise ValueError("existing remote trial, use a new name")
     research.mkdir(parents=True)
     research.chmod(0o700)
-    with bridge(config) as (public, path):
+    metering = None
+    if "total_usd" in row:
+        env["FRONTIER_ELASTIC"] = "1"
+        metering = (row, root / "trials" / row["name"] / "agent/budget.json", out)
+    with bridge(config, metering=metering) as (public, path):
         task_files(row, target, research, public, config)
         env.update(FRONTIER_RESEARCH_TASK=str(target), DATA_ENV_FILE=str(target / "local.env"))
         (target / "scope").write_text(scope)
@@ -179,3 +260,5 @@ def run(row, env):
                 usage = record_usage(out, row, path)
                 if not usage["usage_complete"]:
                     print("Outstanding remote jobs or accounting lag. Refresh status before continuing.")
+    if metering:
+        require_settled(out, row)

@@ -1,5 +1,7 @@
 # Local agents with on-demand remote GPUs
 
+For the next 80-run study use the [shared $200 research budget](ELASTIC.md).
+
 This experimental branch combines the local campaign runner with the
 [remote-slurm CLI](../SLURM.md). Select `compute.backend = "remote-slurm"`
 in a campaign copy. Omitting the backend keeps the fixed local GPU workflow.
@@ -84,7 +86,7 @@ after filling in the other providers. Neither path preallocates a GPU.
 
 The model decides when to submit jobs and when to resume from checkpoints.
 A job can run for at most four hours. There is no automatic resubmission or
-cancellation. Exit from the agent does not terminate remote jobs. The API
+cancellation. Exit from the agent does not terminate remote jobs. With `remote.json` only, the API
 budget and remote GPU costs are independent. See `budget.json` for inference
 and `remote-usage.json` in the same trial results directory for GPU usage.
 GPU-hours use completed allocation rows from sacct (elapsed seconds times

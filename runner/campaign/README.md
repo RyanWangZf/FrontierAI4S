@@ -1,5 +1,7 @@
 # Run a campaign on a local GPU machine
 
+For the next 80-run study use the [shared $200 research budget](ELASTIC.md).
+
 For an agent running locally without GPUs, see [on-demand remote GPU experiments](REMOTE.md).
 
 Use Python 3.11+ from the repository root. Follow the [Docker setup](../README.md#docker-setup)

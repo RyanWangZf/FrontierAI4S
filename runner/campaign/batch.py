@@ -43,10 +43,12 @@ def queue(config, batch):
 
 
 def summary(rows):
-    cap = Decimal(rows[0]["inference_usd"])
+    shared = "total_usd" in rows[0]
+    cap = Decimal(rows[0]["total_usd" if shared else "inference_usd"])
     return dict(runs=len(rows), tracks=len({r["task"] for r in rows}), backend=rows[0].get("backend", "local"),
                 max_gpus=rows[0].get("max_gpus"), gpus_per_run=0 if rows[0].get("backend") == "remote-slurm" else rows[0]["gpus"], gpu_type=rows[0]["gpu_type"],
-                inference_usd_per_run=str(cap), total_inference_usd=str(cap * len(rows)),
+                **(dict(total_usd_per_run=str(cap), campaign_usd=str(cap * len(rows))) if shared else
+                   dict(inference_usd_per_run=str(cap), total_inference_usd=str(cap * len(rows)))),
                 per_agent_usd={a: str(cap * sum(r["agent"] == a for r in rows)) for a in dict.fromkeys(r["agent"] for r in rows)})
 
 
@@ -54,7 +56,7 @@ def write_plan(rows, folder):
     folder.mkdir(parents=True, exist_ok=True)
     # The planning files contain no credentials and do not freeze a live campaign.
     fields = ("index", "batch", "name", "agent", "harness", "model", "reasoning", "task",
-              "task_version", "backend", "max_gpus", "gpus", "gpu_type", "inference_usd", "gpu_hourly_usd",
+              "task_version", "backend", "max_gpus", "gpus", "gpu_type", "total_usd", "inference_usd", "gpu_hourly_usd",
               "verifier_gpus", "verifier_gpu_type", "verifier_timeout_seconds", "scoring")
     with (folder / "runs.tsv").open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore", delimiter="\t")
@@ -110,6 +112,9 @@ def launch(args, config, rows):
             if not out.exists():
                 pending.append(row)
                 continue
+            if "total_usd" in row:
+                from .remote import require_settled
+                require_settled(out, row)
             ledger = out / "budget.json"
             report = json.loads(ledger.read_text()) if ledger.is_file() else {}
             if (report.get("trial") != row["name"] or report.get("budget_valid") is not True

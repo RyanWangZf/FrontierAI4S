@@ -1,5 +1,12 @@
 # runner
 
+## Next large-scale experiment
+
+Use the [elastic campaign](campaign/ELASTIC.md) for the four-model comparison.
+Each of 80 trials shares $200 across inference and up to eight concurrent
+H100s. Preview it with `python3 runner/campaign prepare --config runner/campaign/elastic.json`.
+The no-argument CLI retains the original local API-only profile for compatibility.
+
 ## Experiment branch
 
 Use `experiment/unified-runner` for experiment changes. Compare this branch
@@ -77,7 +84,7 @@ Then `runner/selftest.sh`.
 
 See [compute profiles](COMPUTE.md) for the default one-H100 setup and custom GPU allocations.
 
-### 80-run inference comparison
+### Legacy local API-only comparison
 
 Start with the [batch workflow](campaign/README.md) and
 [configuration template](campaign/campaign.json). Run

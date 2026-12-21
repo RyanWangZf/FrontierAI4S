@@ -23,16 +23,19 @@ def plan(config):
     runtime = config.get("backend", "docker")
     if runtime not in ("docker", "apptainer"):
         raise ValueError("unknown backend")
-    if set(config) - {"compute", "gpu_hourly_usd", "backend"} != {"name", "agents", "inference_usd"}:
+    field = "total_usd" if "total_usd" in config else "inference_usd"
+    if set(config) - {"compute", "gpu_hourly_usd", "backend"} != {"name", "agents", field}:
         raise ValueError("unexpected campaign fields")
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,23}", config["name"]):
         raise ValueError("use a short lowercase campaign name")
     agents = ("codex",) if runtime == "apptainer" else AGENTS
     if set(config["agents"]) != set(agents):
         raise ValueError("expected " + ", ".join(agents))
-    cap = budget.decimal(config["inference_usd"], "inference_usd")
+    cap = budget.decimal(config[field], field)
     profile = dict(config.get("compute", {}))
     backend = profile.pop("backend", "local")
+    if field == "total_usd" and backend != "remote-slurm":
+        raise ValueError("campaign total_usd requires remote-slurm")
     if backend == "remote-slurm":
         if runtime != "docker":
             raise ValueError("remote-slurm requires the Docker campaign runtime")
@@ -61,7 +64,7 @@ def plan(config):
             rows.append(dict(name=f"{config['name']}-{agent}-{task}", agent=agent, task=task,
                              harness="codex" if agent == "codex" else ("antigravity" if neon else "claude-code"),
                              **({"backend": runtime} if runtime != "docker" else {}),
-                             inference_usd=str(cap), **compute, **settings))
+                             **{field: str(cap)}, **compute, **settings))
     return rows
 
 
@@ -88,8 +91,9 @@ def environment(row, root, gpu):
                 "DATA_ENV_FILE", "AGENT_CPUS", "AGENT_MEMORY_MB", "HOURS", "TOTAL_BUDGET_USD",
                 "TOTAL_BUDGET_HEADROOM_USD", "API_BUDGET_HEADROOM_USD"):
         env.pop(key, None)
+    env.pop("FRONTIER_ELASTIC", None)
     env.update(EVAL_ROOT=str(root), TASKS_DIR=str(TASKS), AGENT_KIND=row["harness"],
-               API_BUDGET_USD=row["inference_usd"], GPU_HOURLY_RATE_USD=row["gpu_hourly_usd"],
+               API_BUDGET_USD=row.get("total_usd") or row["inference_usd"], GPU_HOURLY_RATE_USD=row["gpu_hourly_usd"],
                GPUS=str(row["gpus"]), GPU_TYPE=row["gpu_type"], GPU_IDS=gpu, GRACE_SECONDS="0", DEFER_SCORING="1",
                HARBOR_BUDGET_REASONING=row["reasoning"])
     if row.get("backend") == "remote-slurm":
@@ -156,6 +160,9 @@ def freeze(root, config, rows, *, create=True):
 
 def score(row, root, policy="all", gpu=None):
     out = root / "results" / row["name"]
+    if "total_usd" in row:
+        from .remote import require_settled
+        require_settled(out, row)
     archives = out / "submissions"
     ids = picks(archives, "final", 1)
     if len(ids) != 1:
@@ -203,6 +210,10 @@ def main():
     config = json.loads(args.config.read_text())
     rows = plan(config)
     if args.action == "plan":
+        from .batch import summary
+        if "total_usd" in config:
+            print(json.dumps(dict(runs=rows, summary=summary(rows)), indent=2))
+            return
         cap = Decimal(rows[0]["inference_usd"])
         print(json.dumps(dict(runs=rows, per_agent_usd=str(cap*20), total_inference_usd=str(cap*len(rows))), indent=2))
         return
@@ -230,12 +241,15 @@ def main():
                     remote.refresh(row, root)
                 info = json.loads(usage.read_text()) if usage.exists() else {}
                 data.update({k: info.get(k) for k in ("gpu_hours", "gpu_cost_usd", "usage_complete")})
+                if "total_usd" in row:
+                    data.update(budget_valid=info.get("budget_valid", False),
+                                total_cost_usd=info.get("total_cost_usd"))
             print(json.dumps(dict(name=row["name"], started=out.exists(), gpu_type=row["gpu_type"],
                                   backend=row.get("backend", "local"), max_gpus=row.get("max_gpus"),
                                   gpus=0 if row.get("backend") == "remote-slurm" else row["gpus"], usage_complete=data.get("usage_complete"),
                                   scored=(out / "reward.json").is_file(),
                                   **{k: data.get(k) for k in ("budget_valid", "stop_reason", "api_cost_usd",
-                                                              "gpu_hours", "gpu_cost_usd")})))
+                                                              "gpu_hours", "gpu_cost_usd", "total_cost_usd")})))
         return
     if args.action == "score":
         freeze(root, config, rows, create=False)
