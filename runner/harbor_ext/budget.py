@@ -19,6 +19,11 @@ import subprocess
 import sys
 import time
 
+CODEX_CONTINUE_PROMPT = (
+    "Continue the research. There is no end point: pick up from your research notes and the latest "
+    "results, run the next experiment, and keep the submission up to date with the strongest "
+    "replayable candidate."
+)
 PRICE_VERSION = "openai-standard-2026-12-03-30m"
 CLAUDE_PRICE_VERSION = "anthropic-standard-2026-12-03"
 AGY_PRICE_VERSION = "google-gemini-standard-2026-12-04"
@@ -30,6 +35,7 @@ RATES = {
     "gpt-6-astra": ("10", "1", "12.5", "50"),
     "gpt-6.1-sol": ("2", "0.1", "2.5", "10"),
     "gpt-6.1-terra": ("1", "0.05", "1.25", "5"),
+    "gpt-6.3-astra": ("8", "0.4", "10", "40"),
     "gpt-6.2-astra": ("8", "0.4", "10", "40"),
     "gpt-6.2-sol": ("2", "0.1", "2.5", "10"),
 }
@@ -199,6 +205,7 @@ async def wrap(environment, kind, first, resume, output):
     await environment.upload_file(Path(__file__).resolve(), REMOTE)
     total = os.environ.get("HARBOR_TOTAL_BUDGET_USD", "")
     config = {
+        "remote_snapshot": "/run/remote-slurm/charges.json" if os.getenv("FRONTIER_ELASTIC") == "1" else None,
         "kind": kind,
         "first": first,
         "resume": resume,
@@ -208,6 +215,8 @@ async def wrap(environment, kind, first, resume, output):
         "gpu_rate": os.environ.get("HARBOR_GPU_HOURLY_RATE_USD", DEFAULT_GPU_HOURLY_RATE if total else ""),
         "gpus": os.environ.get("HARBOR_BUDGET_GPUS", ""),
         "gpu_type": os.environ.get("HARBOR_GPU_TYPE", "H100"),
+        "profile": json.loads(os.environ.get("HARBOR_REFERENCE_PROFILE") or "null"),
+        "reasoning": os.environ.get("HARBOR_BUDGET_REASONING"),
         "budget_kind": "total" if total else "api",
         "seconds": os.environ.get("HARBOR_BUDGET_SECONDS", ""),
         "model": os.environ["HARBOR_BUDGET_MODEL"],
@@ -283,6 +292,8 @@ class Ledger:
         self.budget_kind = cfg.get("budget_kind", "api")
         if self.budget_kind not in ("api", "total"):
             raise AccountingError("unknown budget kind")
+        self.snapshot = cfg.get("remote_snapshot")
+        self.remote_gpu = self.held = ZERO
         self.gpu_count = 0
         if self.budget_kind == "total" or cfg.get("gpu_rate"):
             if not re.fullmatch(r"[1-9][0-9]*", cfg.get("gpus", "")):
@@ -312,20 +323,32 @@ class Ledger:
     def elapsed(self):
         return (time.monotonic() if self.end is None else self.end) - self.start
 
+    def update_remote(self):
+        if self.snapshot:
+            state = json.loads(Path(self.snapshot).read_text())
+            self.remote_gpu = decimal(state["gpu_cost_usd"], "GPU spend", allow_zero=True)
+            self.held = decimal(state["reserved_usd"], "GPU reserve", allow_zero=True)
+
     def gpu_cost(self, elapsed=None):
+        if self.snapshot:
+            return self.remote_gpu
         return Decimal(str(self.elapsed() if elapsed is None else elapsed)) * self.gpu_count * self.gpu_rate / 3600
 
     def total_cost(self, elapsed=None):
         return self.cost + self.provisional + self.gpu_cost(elapsed)
 
     def budget_spend(self, elapsed=None):
+        if self.snapshot:
+            self.update_remote()
+            return self.total_cost(elapsed) + self.held
         return self.total_cost(elapsed) if self.budget_kind == "total" else self.cost + self.provisional
 
     @property
     def budget_reason(self):
-        return "total_budget" if self.budget_kind == "total" else "api_budget"
+        return "total_budget" if self.snapshot or self.budget_kind == "total" else "api_budget"
 
     def log_event(self, **event):
+        self.update_remote()
         elapsed = self.elapsed()
         with self.events.open("a") as f:
             f.write(json.dumps({"epoch": time.time(), "turn": self.turn,
@@ -343,17 +366,18 @@ class Ledger:
 
     def checkpoint(self):
         # Record GPU spend even during a long tool call with no API events.
-        if self.gpu_rate and time.monotonic() - self.last_checkpoint >= 10:
+        if (self.snapshot or self.gpu_rate) and time.monotonic() - self.last_checkpoint >= 10:
             self.last_checkpoint = time.monotonic()
             self.log_event(provider="runner", event="gpu_clock")
 
     def write(self):
         kind = self.cfg["kind"]
         elapsed = self.elapsed()
+        self.update_remote()
         gpu = self.gpu_cost(elapsed)
         api = self.cost + self.provisional
         total = api + gpu
-        spend = self.budget_spend(elapsed)
+        spend = total + self.held if self.snapshot else self.budget_spend(elapsed)
         price_version, price_source, rates, cache_policy = {
             "codex": (PRICE_VERSION, PRICE_SOURCE, RATES, "30m"),
             "claude-code": (
@@ -382,9 +406,10 @@ class Ledger:
             "native_reported_api_cost_usd": float(self.native_cost) if self.native_cost is not None else None,
             "native_usage_reconciled": self.native_reconciled,
             "cache_write_reference_policy": cache_policy,
-            "budget_kind": self.budget_kind,
-            "api_budget_usd": float(self.limit) if self.budget_kind == "api" else None,
-            "total_budget_usd": float(self.limit) if self.budget_kind == "total" else None,
+            "budget_kind": "remote_total" if self.snapshot else self.budget_kind,
+            "reserved_usd": float(self.held),
+            "api_budget_usd": float(self.limit) if self.budget_kind == "api" and not self.snapshot else None,
+            "total_budget_usd": float(self.limit) if self.budget_kind == "total" or self.snapshot else None,
             "stop_threshold_usd": float(self.threshold),
             "headroom_usd": float(self.reserve),
             "api_cost_usd": float(api),
@@ -409,7 +434,7 @@ class Ledger:
             "inflight_usage_unreconciled": self.inflight_usage_unreconciled,
             "native_api_cost_reconciled": self.native_reconciled,  # legacy name: token reconciliation only
             "budget_valid": self.complete and spend <= self.limit and self.reason in ("api_budget", "total_budget", "time_limit", "agent_exit"),
-            "cost_basis": "reference token cost; allocated GPU time counts against total mode only",
+            "cost_basis": "Live reference cost including Slurm reservations. See remote-usage.json for settlement." if self.snapshot else "reference token cost; allocated GPU time counts against total mode only",
             "detail": self.detail,
         }
         tmp = self.report.with_suffix(".tmp")
@@ -667,6 +692,8 @@ class CodexMeter:
                     if payload.get("service_tier") not in (None, "default", "standard", "auto"):
                         raise AccountingError("unsupported Codex service tier")
                     self.model = model_id(model)
+                    if self.ledger.cfg.get("codex_binary") and self.model != model_id(self.ledger.cfg["model"]):
+                        raise AccountingError("unexpected Codex model")
                 elif obj.get("type") == "event_msg" and payload.get("type") == "model_reroute":
                     raise AccountingError("Codex model rerouted; cannot attribute all API usage")
                 elif obj.get("type") == "event_msg" and payload.get("type") == "token_count":
@@ -684,9 +711,11 @@ class CodexMeter:
 
     def observe(self, info):
         current = token_vector(info.get("total_token_usage"))
-        last = token_vector(info.get("last_token_usage"))
         if current == self.total:
-            return  # repeated cumulative event
+            # After compaction, Codex can emit the same cumulative usage
+            # with a context size in last_token_usage instead of a new charge.
+            return
+        last = token_vector(info.get("last_token_usage"))
         delta = {k: current[k]-self.total[k] for k in TOKEN_FIELDS}
         reset = False
         # A new invocation can restore the previous cumulative counter or start at
@@ -884,14 +913,14 @@ def stop_children(proc):
             break
 
 
-def check_cli(kind, *, total=False):
+def check_cli(kind, *, total=False, codex_binary="codex"):
     """Record actual CLI version; validate capabilities rather than a release pin.
 
     Help checks are non-billable. The live meters validate usage shape and
     reconciliation separately; advertised flags alone are not proof of compatible
     accounting semantics.
     """
-    binary = {"codex": "codex", "claude-code": "claude",
+    binary = {"codex": codex_binary, "claude-code": "claude",
               "antigravity": str(Path.home() / ".local/bin/agy")}[kind]
     result = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=30, check=True)
     match = re.search(r"\b\d+\.\d+\.\d+(?:[-+][\w.\-]+)?\b", result.stdout + " " + result.stderr)
@@ -934,7 +963,8 @@ def supervise(cfg, *, poll_interval=.5, quick_seconds=120, quick_limit=3):
     previous = {sig: signal.signal(sig, interrupted) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
         enable_subreaper()
-        ledger.version = check_cli(cfg["kind"], total=ledger.budget_kind == "total")
+        ledger.version = check_cli(cfg["kind"], total=ledger.budget_kind == "total",
+                                   codex_binary=cfg.get("codex_binary", "codex"))
         ledger.write()
         if cfg["kind"] == "claude-code":
             meter = ClaudeMeter(ledger, cfg["output"])
@@ -1063,7 +1093,8 @@ def main():
         if args.action == "resolve":
             _, _, seconds, _ = resolve_budget(args.kind, args.model, args.budget, args.hours,
                 args.grace, args.headroom, args.codex_version, total=args.total,
-                total_headroom=args.total_headroom, gpu_rate=args.gpu_rate, gpus=args.gpus)
+                total_headroom=args.total_headroom, gpu_rate=args.gpu_rate, gpus=args.gpus,
+                profile=json.loads(os.environ.get("HARBOR_REFERENCE_PROFILE") or "null"))
             if seconds is not None:
                 print(seconds)
             return 0

@@ -153,6 +153,9 @@ class AccountingTests(unittest.TestCase):
             self.assertEqual(ledger.cost, Decimal(".3"))
             see((100000,0,0,10000), (100000,0,0,10000))
             self.assertEqual(ledger.cost, Decimal(".3"))
+            meter.observe(dict(total_token_usage=tokens(100000,0,0,10000),
+                               last_token_usage=dict(tokens(0,0,0,0), total_tokens=19216)))
+            self.assertEqual(ledger.cost, Decimal(".3"))
             meter.begin()
             see((120000,0,0,11000), (20000,0,0,1000))
             self.assertEqual(ledger.cost, Decimal(".35"))
