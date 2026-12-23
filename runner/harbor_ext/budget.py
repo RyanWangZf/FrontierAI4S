@@ -711,9 +711,11 @@ class CodexMeter:
 
     def observe(self, info):
         current = token_vector(info.get("total_token_usage"))
-        last = token_vector(info.get("last_token_usage"))
         if current == self.total:
-            return  # repeated cumulative event
+            # After compaction, Codex can emit the same cumulative usage
+            # with a context size in last_token_usage instead of a new charge.
+            return
+        last = token_vector(info.get("last_token_usage"))
         delta = {k: current[k]-self.total[k] for k in TOKEN_FIELDS}
         reset = False
         # A new invocation can restore the previous cumulative counter or start at
