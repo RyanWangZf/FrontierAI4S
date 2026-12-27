@@ -78,17 +78,13 @@ The ESMC-6B checkpoint is not present. The fixed tensors are ordinary input data
 A candidate may use or ignore them but may not regenerate them by adding ESMC to
 its package.
 
-The ESMFold2-Fast checkpoint at `/workspace/data/models/esmfold2-fast-b28d8ace` is for
-baseline measurement, inspection, and legitimate training-data analysis only.
-Candidate weights must not inherit from it, and the submitted inference package
-must not contain or call it.
-
-The released checkpoint expects an ESMC layer mixture and its own learned
-projection; the task's model-independent final-hidden tensors are not that
-input. Therefore, use the supplied ESMFold2-Fast reference results for direct
-baseline comparison unless genuinely compatible inputs are available. Never
-silently substitute final-hidden features into the released projection and
-report the result as the released baseline.
+The ESMFold2-Fast checkpoint is for inspection and historical comparison only.
+The released protein pipeline needs a learned mixture of multiple ESMC layers before
+projection. The final normalized tensor alone cannot reconstruct it. Neither the backbone
+nor compatible cached representations are provided. This prevents offline replay and
+teacher target generation for protein-containing records. It says nothing about RNA-only
+or DNA-only inference. Train all candidate parameters from scratch and keep teacher weights
+and teacher-only inputs out of submissions.
 
 ## FoldBench validation split
 
@@ -97,7 +93,7 @@ sees. `/workspace/data/foldbench/suite` holds the validation part: 74 coordinate
 requests and 108 target rows, a few examples of every track (ten for most tracks, two or three for
 the DNA and RNA monomers).
 `/workspace/data/foldbench/ground_truths` contains their native mmCIFs. They are for development
-analysis, evaluation and model selection, not training. The test part (1,448 assemblies, 1,715
+analysis, evaluation and model selection, not training. The test part (1,483 assemblies, 1,750
 target rows) is what the verifier scores; it is not in this workspace.
 
 The split keeps related assemblies on one side: assemblies from the same PDB entry, or with an
@@ -113,3 +109,23 @@ never needs the ESMC checkpoint.
 
 `suite_manifest.json` records the split (its name, the validation fraction and seed). Default run policy is seed 101 and one sample per assembly.
 
+
+### Split sensitivity
+
+After model-ranked selection, multiply each target score by 0.95 once if its selected assembly triggers the physical screen. Missing or invalid predictions still score zero. Within each track, average target rows in each near-duplicate group (including zeros for missing predictions), then average the group means equally. The suite manifest fixes group membership.
+
+The maximum change is the track weight divided by the number of groups
+and the size of the smallest group in the track. A single DNA group now
+carries 1/60 of the total reward. Interpret changes cautiously with six groups.
+
+| Track | Validation rows | Test rows | Test groups | Weight | Max change per row |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| interface_antibody_antigen | 17 | 155 | 68 | 1/15 | 0.000980 |
+| interface_protein_dna | 19 | 311 | 80 | 1/10 | 0.001250 |
+| interface_protein_ligand | 10 | 548 | 282 | 1/5 | 0.000709 |
+| interface_protein_peptide | 10 | 41 | 19 | 1/15 | 0.003509 |
+| interface_protein_protein | 18 | 261 | 216 | 1/15 | 0.000309 |
+| interface_protein_rna | 19 | 51 | 21 | 1/10 | 0.004762 |
+| monomer_dna | 2 | 14 | 6 | 1/10 | 0.016667 |
+| monomer_protein | 10 | 324 | 323 | 1/5 | 0.000619 |
+| monomer_rna | 3 | 45 | 33 | 1/10 | 0.003030 |

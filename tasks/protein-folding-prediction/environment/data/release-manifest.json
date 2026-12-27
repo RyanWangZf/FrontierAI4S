@@ -1,16 +1,16 @@
 {
   "format": "foldbench-data-archives/v1",
-  "release_id": "foldbench-100k-esmc-int8-v1",
-  "payload_files": 185995,
-  "payload_bytes": 73068582840,
+  "release_id": "foldbench-100k-esmc-int8-v2",
+  "payload_files": 186073,
+  "payload_bytes": 73093955247,
   "groups": {
     "features": {
       "files": 91366,
       "bytes": 61910892072
     },
     "foldbench": {
-      "files": 4623,
-      "bytes": 2116164115
+      "files": 4701,
+      "bytes": 2141536522
     },
     "manifests": {
       "files": 3,
@@ -550,11 +550,18 @@
       "sha256": "c002a288606ec3ae5fe2e8ad39a1116638514d161bfd5772fbccb102a110f1e0",
       "files": 4173,
       "payload_bytes": 997228216
+    },
+    {
+      "path": "archives/foldbench-0003.tar",
+      "size": 25436160,
+      "sha256": "93ff29912ee9b8c2f5c2b3f20e538ec411468508abb7b781bb9bd545e1ceeacb",
+      "files": 78,
+      "payload_bytes": 25372407
     }
   ],
   "inventory": {
     "path": "payload-files.jsonl",
-    "size": 36565890,
-    "sha256": "976eaa6271d133f0fcb44f9c8a2d697766c79096de82ebdba3871773052ffa0a"
+    "size": 36577856,
+    "sha256": "adf1fa28c19c68233776730da2a46d697d0b50c21452c583f5cbd6ffdfda30a3"
   }
 }

@@ -26,8 +26,24 @@ python -m esmfold2_50m.audit
 python -m reference.build_reference_index \
   --manifest /workspace/data/manifests/foldingtrain-100k-v1/foldingtrain_100k.jsonl \
   --output-dir /workspace/research/esmfold2-50m/index
-MAX_STEPS=1 CHECKPOINT_INTERVAL=1 NPROC_PER_NODE=8 ./train.sh
+MAX_STEPS=1 CHECKPOINT_INTERVAL=1 ./train.sh
 ```
+
+The task supplies one GPU. The default is one worker. Set `NPROC_PER_NODE`
+only for an environment with additional visible GPUs. Run the one-step check
+on a fresh workspace, since the publisher replaces the current submission.
+Then test the published package with a validation request.
+
+```bash
+run=$(mktemp -d /workspace/research/replay.XXXXXXXX)
+python /workspace/evaluation/stage_inputs.py --output "$run/input" --request-id 8ah9-assembly1
+bash /workspace/submission/infer.sh "$run/input" "$run/output"
+test "$(wc -l < "$run/output/prediction_reference.csv")" -eq 2
+```
+
+Check for a prediction row even if inference exits successfully. See
+`/workspace/evaluation/README.md` for scoring. Keep experiment outputs
+under `/workspace/research` and only the current package in `/workspace/submission`.
 
 `train.sh` starts the checkpoint publisher before training. Step 1 and every
 subsequent completed checkpoint are converted into one atomic, independently

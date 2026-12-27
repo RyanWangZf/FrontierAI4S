@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
 run_dir="${RUN_DIR:-/workspace/research/esmfold2-50m}"
 index_dir="${INDEX_DIR:-${run_dir}/index}"
@@ -46,7 +47,7 @@ if [[ -n "${RESUME:-}" ]]; then
   train_args+=(--resume "${RESUME}")
 fi
 
-torchrun --standalone --nproc-per-node "${NPROC_PER_NODE:-8}" \
+torchrun --standalone --nproc-per-node "${NPROC_PER_NODE:-1}" \
   -m esmfold2_50m.train "${train_args[@]}" &
 trainer_pid="$!"
 while kill -0 "${trainer_pid}" 2>/dev/null; do

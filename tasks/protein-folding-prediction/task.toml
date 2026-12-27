@@ -3,7 +3,7 @@ artifacts = ["/workspace/submission"]
 
 [task]
 name = "frontierai4s/protein-folding-prediction"
-version = "0.4.1"
+version = "0.6.0"
 description = "Continuously improve one from-scratch 45M--55M folding model across nine visible FoldBench tracks."
 keywords = ["model-development", "protein-folding", "no-msa"]
 

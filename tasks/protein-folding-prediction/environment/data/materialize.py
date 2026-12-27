@@ -15,6 +15,8 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOTS = {'manifests', 'objects', 'features', 'foldbench', 'models'}
 CANONICAL = {
+    'foldbench/extension/suite/suite_manifest.json':
+        'f3d0a3dbf09b71f3929a4a082ff6bdb27760aa01f7dcec6df0739b2d8b299888',
     'manifests/foldingtrain-100k-v1/foldingtrain_100k.jsonl':
         'c2b7e935b130fc5f423916beb2577f7e06afb40943fde7c1d55192604e17a229',
     'foldbench/suite/suite_manifest.json':
@@ -218,6 +220,10 @@ def main():
     # The agent sees only the validation part of FoldBench; the verifier scores the test part.
     subprocess.run([sys.executable,str(HERE/'split_suite.py'),str(args.destination/'foldbench'),
                     str(args.destination)],check=True)
+    test=json.loads((args.destination/'foldbench-test/suite/suite_manifest.json').read_text())
+    if (test['assemblies']!=1483 or sum(test['targets_by_track'].values())!=1750
+            or len(test['monomer_extension'])!=37):
+        raise ValueError('Unexpected expanded test split')
     receipt.update(release_id=manifest['release_id'],manifest_sha256=config['manifest_sha256'])
     if not args.verify_only:
         receipt_path = args.destination/'materialized.json'

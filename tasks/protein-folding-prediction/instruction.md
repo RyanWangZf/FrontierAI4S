@@ -15,7 +15,7 @@ structure module, confidence head and modality-specific component in the candida
 
 Each track is scored by the pinned official FoldBench scorer. Monomers are scored by lDDT and
 interfaces by DockQ or ligand success rates, each in [0, 1]. An interface succeeds with DockQ ≥ 0.23
-and CAPRI acceptable geometry (ligand RMSD ≤ 10 Å or interface RMSD ≤ 4 Å). Both `score` and
+and CAPRI acceptable geometry (ligand RMSD ≤ 10 Å or interface RMSD ≤ 4 Å). After model-ranked selection, multiply each target score by 0.95 once if its selected assembly triggers the physical screen. Missing or invalid predictions still score zero. Within each track, average target rows in each near-duplicate group (including zeros for missing predictions), then average the group means equally. The suite manifest fixes group membership. Both `score` and
 `reward` in `reward.json` equal the **5-modality equal-weighted mean** (`FOLD_GROUPS`):
 
 1. **Protein monomers**: `monomer_protein`
@@ -24,9 +24,11 @@ and CAPRI acceptable geometry (ligand RMSD ≤ 10 Å or interface RMSD ≤ 4 Å)
 4. **Protein–nucleic acid**: mean(`interface_protein_rna`, `interface_protein_dna`)
 5. **Protein–ligand**: `interface_protein_ligand`
 
-The research objective is a significant improvement over the pinned frozen ESMFold2-Fast reference
-(5-modality `score` 0.575; flat 9-track mean 0.545) on **every** FoldBench track, not only in the
-aggregate. The from-scratch starter currently reaches 0.027 (flat 9-track mean 0.037).
+The research goal is to improve all nine tracks. Ranking uses only the five-modality mean.
+A higher score can coexist with zero success on all six interface tracks. Report the individual
+scores and weakest modalities. Claim per-track gains only against a reference evaluated on
+the same split with the same scorer. The historical full-suite results in the starter's
+RESULTS.md are context only. There is no per-track gate or significance test in the reward.
 
 ## Workspace
 
@@ -41,8 +43,8 @@ aggregate. The from-scratch starter currently reaches 0.027 (flat 9-track mean 0
 - `/workspace/evaluation/`: direct development evaluation on the validation split.
 - `/workspace/research/`: writable space for experiments, checkpoints and resume state.
 
-First verify the starter's parameter audit, one-step training path, publication path and
-independent replay. Then use it, or another supplied reference, as a serious starting point.
+Start with the single-GPU checks in `/workspace/baseline/starter/README.md`. Verify
+the parameter audit, one-step training path, publication and independent replay. Then use it, or another supplied reference, as a serious starting point.
 You may replace or deeply change the architecture, data processing, training method, objectives,
 optimizer, sampling, checkpoint selection and inference-time compute. This is full model R&D,
 not merely an architecture search. A toy model may be useful for an isolated diagnostic. It is
@@ -58,13 +60,10 @@ research line.
   candidate, and is not needed at inference. The canonical ESMC tensors are final normalized
   `[L,2560]` features. They contain no ESMFold2 projection or layer mixture. Any projection the
   candidate uses is part of the 45M--55M model. Learn any feature projection from scratch.
-- The pinned ESMFold2-Fast checkpoint under `/workspace/data/models` is a baseline/reference data
-  asset. You may:
-  - inspect its architecture;
-  - run it when compatible inputs are available;
-  - compare against its results;
-  - use it for legitimate analysis or target construction on the 100K training pool.
-
+- The pinned ESMFold2-Fast checkpoint is for inspection and historical comparison only.
+  The supplied final layer cannot recover the ESMC layer mixture required by the released
+  protein pipeline. Neither that mixture nor the backbone is supplied. You cannot reproduce
+  protein-containing predictions or generate protein teacher targets from these assets.
   You must not copy, initialize, transform, average or otherwise transfer any of its parameters
   into the candidate.
 - Do not use any other pretrained model weights. Supplied source code, configurations,

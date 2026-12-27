@@ -27,7 +27,7 @@ RUN git init /opt/esm && \
     git -C /opt/esm fetch --depth 1 origin ${ESM_REVISION} && \
     git -C /opt/esm checkout --detach FETCH_HEAD && \
     python -m pip install --no-cache-dir \
-        biopython==1.85 biotite==1.5.0 brotli==1.1.0 \
+        biopython==1.85 biotite==1.5.0 brotli==1.1.0 gemmi==0.7.5 \
         cloudpathlib==0.21.1 einops==0.8.1 msgpack-numpy==0.4.8 \
         pytest==8.4.1 rdkit==2026.3.4 scipy==1.15.3 zstd==1.5.7.3 && \
     python -m pip install --no-cache-dir --no-deps \
@@ -65,5 +65,6 @@ RUN git init /opt/foldbench && \
 
 ENV HF_HOME=/tmp/huggingface
 WORKDIR /workspace
-COPY . /tests
+COPY tests/ /tests/
+COPY environment/evaluation/calibrate.py /tests/
 CMD ["sleep", "infinity"]

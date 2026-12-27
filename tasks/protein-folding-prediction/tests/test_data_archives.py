@@ -184,8 +184,8 @@ class ArchiveTests(unittest.TestCase):
         self.assertRegex(config['revision'],r'^[0-9a-f]{40}$')
         self.assertEqual(config['manifest_sha256'],downloader.sha256(DATA/'release-manifest.json'))
         manifest = downloader.load_manifest(DATA/'release-manifest.json')
-        self.assertEqual(manifest['payload_files'],185995)
-        self.assertEqual(manifest['payload_bytes'],73068582840)
+        self.assertEqual(manifest['payload_files'],186073)
+        self.assertEqual(manifest['payload_bytes'],73093955247)
 
 
 if __name__=='__main__':

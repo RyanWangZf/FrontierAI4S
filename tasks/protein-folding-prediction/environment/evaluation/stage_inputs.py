@@ -39,7 +39,7 @@ def main() -> None:
         entry for entry in manifest["requests"]
         if not wanted or entry["request_id"] in wanted
     ]
-    if wanted != {entry["request_id"] for entry in entries}:
+    if wanted and wanted != {entry["request_id"] for entry in entries}:
         raise KeyError(f"unknown request IDs: {sorted(wanted - {entry['request_id'] for entry in entries})}")
     if not wanted:
         entries = entries[: args.limit]

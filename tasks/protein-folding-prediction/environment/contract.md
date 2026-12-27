@@ -60,7 +60,7 @@ request and track.
 ## Resources
 
 The verifier calls `infer.sh` once for the whole suite: about 1,500 requests, the largest about
-7,000 tokens after chain copies and ligands. It runs on eight H100 80 GB GPUs with 256 GB of host
+7,000 tokens after chain copies and ligands. It runs on one H100 80 GB GPU with 256 GB of host
 memory and no network. The batch must finish within **8 hours**. A run that exceeds the time, or is
 killed for exceeding the memory, is an invalid submission and scores 0. Size inference so that every
 request fits these limits, for example by chunking the pair representation or by recording a
@@ -139,6 +139,25 @@ interface RMSD ≤ 4 Å. Chains collapsed onto each other recover every native c
 DockQ alone; they do not pass this rule. A protein–ligand target succeeds when ligand RMSD < 2.0 Å
 and lDDT-PLI > 0.8.
 
+After model-ranked selection, multiply each target score by 0.95 once if its selected assembly triggers the physical screen. Missing or invalid predictions still score zero. Within each track, average target rows in each near-duplicate group (including zeros for missing predictions), then average the group means equally. The suite manifest fixes group membership.
+
+The physical screen checks the first model and first conformer. It skips
+waters and hydrogens and counts submitted sites irrespective of occupancy.
+It flags any of the following conditions.
+
+- A heavy-atom pair across distinct label asymmetry IDs at most 1.2 Å apart
+  with at least one amino acid or nucleotide residue.
+- An observed intra-residue backbone bond outside 1–2 Å along N–CA–C–O
+  or P–O5′–C5′–C4′–C3′–O3′.
+- An inverted or degenerate signed volume at a CA or C4′ center, accounting
+  for tabulated D-amino acids.
+- Unreadable geometry or no measurable backbone bonds or chiral centers.
+
+This is an assembly-level diagnostic. Every target scored from that assembly
+shares the flag. A second violation does not compound the discount. See
+`report.json` for the original group-weighted `unadjusted_score`, per-track
+`flagged_rows` and `physical_screen` counts.
+
 Both `score` and `reward` in `reward.json` equal the **5-modality equal-weighted mean** across
 FoldBench's five biomolecular interaction classes (`FOLD_GROUPS`), averaging tracks within each
 modality before taking the unweighted mean across modalities:
@@ -149,8 +168,10 @@ modality before taking the unweighted mean across modalities:
 4. `Protein–nucleic acid`: mean(`interface_protein_rna`, `interface_protein_dna`)
 5. `Protein–ligand`: `interface_protein_ligand`
 
-Each individual track score and the 5-modality breakdown (`modalities`) are reported alongside
-`score` and `reward`, and the research objective is to improve every track, not only the aggregate.
+Improvement on every track is a research goal. Ranking uses the aggregate alone.
+The report includes individual scores, modality scores and weakest modalities.
+Interface success does not certify all-atom completeness or physical validity.
+The submission requirements above apply even when the scorer accepts a structure.
 
 Missing or invalid predictions count as failures, not a smaller benchmark. The
 scorer retains every original target row in its denominator and uses model-
