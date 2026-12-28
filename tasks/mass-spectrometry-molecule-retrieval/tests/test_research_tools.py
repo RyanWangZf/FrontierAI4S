@@ -230,6 +230,60 @@ class ResearchToolsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'maximum intensity must be positive'):
             starter.spectrum_tensor(dict(mzs=[1500.0], intensities=[0.0], precursor_mz=1600.0))
 
+    def test_relocated_package_can_select_a_release_with_internal_links(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'submission'
+            release = root / '.releases' / 'v1'
+            release.mkdir(parents=True)
+            build(release, 'fixture')
+            (release / 'serve.sh').write_text('#!/bin/bash\n')
+            (root / '.selected').symlink_to('.releases/v1')
+            for path in release.iterdir():
+                (root / path.name).symlink_to(Path('.selected') / path.name)
+            relocated = root.rename(root.with_name('relocated'))
+            manifest = main_verifier.validate_submission(relocated)
+            self.assertEqual(main_verifier.detect_streaming_command(relocated, manifest),
+                             ['bash', str(relocated / 'serve.sh')])
+            (relocated / 'weights.pt').write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'checksum'):
+                main_verifier.validate_submission(relocated)
+
+    def test_invalid_package_links_are_rejected_before_reading_the_manifest(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'submission'
+            root.mkdir()
+            build(root, 'fixture')
+            manifest = root / 'model_manifest.json'
+            manifest.rename(root.parent / 'external.json')
+            for target in ('../external.json', 'missing', '.', 'model_manifest.json', root / 'config.json'):
+                with self.subTest(target=target):
+                    manifest.symlink_to(target)
+                    with self.assertRaisesRegex(ValueError, 'symlink'):
+                        main_verifier.validate_submission(root)
+                    manifest.unlink()
+            manifest.symlink_to('redirect')
+            (root / 'redirect').symlink_to('../external.json')
+            with self.assertRaisesRegex(ValueError, 'symlink'):
+                main_verifier.validate_submission(root)
+
+    def test_provenance_extensions_preserve_required_fields(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            build(root, 'fixture')
+            path = root / 'model_manifest.json'
+            manifest = json.loads(path.read_text())
+            provenance = manifest['training_provenance']
+            provenance.update(initialization='random', auxiliary_training_data=['fixture'])
+            path.write_text(json.dumps(manifest))
+            self.assertEqual(main_verifier.validate_submission(root), manifest)
+            for invalid in (None, {'data': 'train'}, {'pretrained_assets': []},
+                            {**provenance, 'data': []}, {**provenance, 'pretrained_assets': 'none'},
+                            {**provenance, 'pretrained_assets': ['external']}):
+                with self.subTest(invalid=invalid):
+                    path.write_text(json.dumps({**manifest, 'training_provenance': invalid}))
+                    with self.assertRaisesRegex(ValueError, 'invalid training provenance|no authorized pretrained'):
+                        main_verifier.validate_submission(root)
+
     def test_declared_external_weights_are_not_authorized_by_manifest(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -20,8 +20,10 @@ rename; building elsewhere and renaming the whole directory also works.
 
 The package may be relocated and invoked from an unspecified working directory.
 Resolve owned files relative to the package, and do not depend on the training
-workspace, optimizer state, an undocumented cache, or network access. Symlinks
-must remain inside the package.
+workspace, optimizer state, an undocumented cache, or network access. Relative symlinks are
+allowed for the manifest, README, entrypoints and other package files. They must
+resolve to existing targets inside the relocated package. Absolute, dangling,
+recursive and escaping links are rejected.
 
 Keep package files readable and directories traversable by UID 10001. The
 verifier supplies system libraries and `/opt/glacier/bin/python`; these declared
@@ -47,6 +49,10 @@ and the declared model assets; report completeness is assessed separately.
   }
 }
 ```
+
+`training_provenance` requires a string `data` and an empty list `pretrained_assets`.
+Additional descriptive fields inside this object are allowed and ignored by the
+verifier. They do not change the permitted training data or assets.
 
 Checkpoint, config, and optional `streaming_entrypoint` paths are relative and
 must stay inside the package. `format` may be `pytorch` or `safetensors`. This release authorizes no pretrained

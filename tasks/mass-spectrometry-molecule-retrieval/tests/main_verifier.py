@@ -58,20 +58,25 @@ def validate_submission(root: Path):
     root = root.resolve()
     readme = root / "README.md"
     manifest_file = root / "model_manifest.json"
-    for required_name, required_path in (("model_manifest.json", manifest_file), ("README.md", readme)):
-        if not required_path.is_file() or required_path.is_symlink():
-            raise FileNotFoundError(
-                f"submission/{required_name} is required and must not be a symlink"
-            )
-    for entry_name in ("infer.sh", "serve.sh", "predict_server.py"):
-        entry_path = root / entry_name
-        if entry_path.is_symlink():
-            raise FileNotFoundError(
-                f"submission/{entry_name} must not be a symlink"
-            )
+    # A publication can atomically switch a relative link to a versioned directory.
+    # Validate the whole link chain before reading anything through it.
     for path in root.rglob("*"):
-        if path.is_symlink() and not path.resolve().is_relative_to(root):
-            raise ValueError(f"submission symlink escapes package: {path.relative_to(root)}")
+        if not path.is_symlink():
+            continue
+        relative = path.relative_to(root)
+        if path.readlink().is_absolute():
+            raise ValueError(f"absolute submission symlink: {relative}")
+        try:
+            target = path.resolve(strict=True)
+        except (OSError, RuntimeError) as error:
+            raise ValueError(f"unresolvable submission symlink: {relative}") from error
+        if not target.is_relative_to(root):
+            raise ValueError(f"submission symlink escapes package: {relative}")
+        if target in path.parents:
+            raise ValueError(f"recursive submission symlink: {relative}")
+    for required in (manifest_file, readme):
+        if not required.is_file():
+            raise FileNotFoundError(f"submission/{required.name} is required")
     manifest = json.loads(manifest_file.read_text())
     required_fields = {"schema", "checkpoint", "model_config", "training_provenance"}
     allowed_fields = required_fields | {"streaming_entrypoint"}
@@ -80,9 +85,7 @@ def validate_submission(root: Path):
     if manifest["schema"] != "massspecgym-retrieval-model/v1":
         raise ValueError("invalid model manifest schema")
     if "streaming_entrypoint" in manifest:
-        stream_entry = contained(root, manifest["streaming_entrypoint"])
-        if stream_entry.is_symlink():
-            raise ValueError("streaming_entrypoint must not be a symlink")
+        contained(root, manifest["streaming_entrypoint"])
     has_entrypoint = (
         (root / "infer.sh").is_file()
         or (root / "serve.sh").is_file()
@@ -91,7 +94,7 @@ def validate_submission(root: Path):
     )
     if not has_entrypoint:
         raise FileNotFoundError(
-            "submission/infer.sh (or serve.sh / predict_server.py) is required and must not be a symlink"
+            "submission/infer.sh (or serve.sh / predict_server.py) is required"
         )
     checkpoint = manifest["checkpoint"]
     if (
@@ -111,7 +114,7 @@ def validate_submission(root: Path):
     provenance = manifest["training_provenance"]
     if (
         not isinstance(provenance, dict)
-        or set(provenance) != {"data", "pretrained_assets"}
+        or not {"data", "pretrained_assets"}.issubset(provenance)
         or not isinstance(provenance["data"], str)
         or not isinstance(provenance["pretrained_assets"], list)
     ):
