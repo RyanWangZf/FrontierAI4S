@@ -208,6 +208,53 @@ class Reruns(unittest.TestCase):
         self.assertEqual(res["status"], "policy_error")
 
 
+class ReferenceProcessErrors(unittest.TestCase):
+    def test_null_start_reset_and_close_are_infrastructure_errors(self):
+        from unittest.mock import Mock, patch
+        sys.path.insert(0, str(ROOT / "environment" / "evaluation"))
+        import harbor_verify as hv
+
+        name = next(iter(hv.CASES))
+        env = Mock(vmax=np.ones(2), n_active=2, n_obs=2)
+        failure = hv.protocol.PolicyError("timeout")
+        with patch.object(hv.protocol, "Policy", side_effect=failure):
+            with self.assertRaises(hv.protocol.InfrastructureError):
+                hv.open_null_policy(name, env, ROOT, "fixture", 120)
+        with patch.object(hv.protocol, "Policy") as create:
+            null = create.return_value
+            null.reset.side_effect = failure
+            with self.assertRaises(hv.protocol.InfrastructureError):
+                hv.open_null_policy(name, env, ROOT, "fixture", 120)
+            null.abort.assert_called_once()
+            null.close.side_effect = failure
+            with self.assertRaises(hv.protocol.InfrastructureError):
+                hv.null_call(null.close)
+
+    def test_latency_replay_attributes_errors_to_the_right_process(self):
+        import tempfile
+        from unittest.mock import Mock, patch
+        sys.path.insert(0, str(ROOT / "environment" / "evaluation"))
+        import harbor_verify as hv
+
+        name = next(iter(hv.CASES))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / name).mkdir()
+            np.save(out / name / "timing-observations.npy", np.zeros((1, 2)))
+            (out / name / "timing-context.json").write_text(
+                '{"context": {}, "n_obs": 2, "n_active": 1, "low": [-1], "high": [1]}')
+            for op in ("reset", "act", "close"):
+                for reference in (True, False):
+                    policy, null = Mock(latencies=[0.0]), Mock(latencies=[0.0])
+                    getattr(null if reference else policy, op).side_effect = hv.protocol.PolicyError("timeout")
+                    expected = hv.protocol.InfrastructureError if reference else hv.protocol.PolicyError
+                    with self.subTest(op=op, reference=reference), patch.object(
+                            hv.protocol, "Policy", side_effect=[policy, null]), self.assertRaises(expected):
+                        hv.measure_latency([name], ROOT, out, 120)
+                    policy.abort.assert_called_once()
+                    null.abort.assert_called_once()
+
+
 class FallbackLadder(unittest.TestCase):
     """recover_step with a scripted deterministic environment (no FreeGSNKE)."""
 

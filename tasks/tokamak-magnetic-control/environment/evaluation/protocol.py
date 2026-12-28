@@ -71,7 +71,7 @@ class Policy:
         while remaining:
             left = deadline - time.monotonic()
             if left <= 0 or not select.select([], [self.process.stdin], [], left)[1]:
-                raise PolicyError("Policy stdin timeout")
+                raise PolicyError(f"Policy stdin timeout during {op}")
             try:
                 count = os.write(self.process.stdin.fileno(), remaining)
                 remaining = remaining[count:]
@@ -80,7 +80,7 @@ class Policy:
         while b"\n" not in self.buffer:
             left = deadline - time.monotonic()
             if left <= 0 or not select.select([self.process.stdout], [], [], left)[0]:
-                raise PolicyError("Policy response timeout")
+                raise PolicyError(f"Policy response timeout during {op}")
             chunk = os.read(self.process.stdout.fileno(), min(65536, MAX_LINE + 1))
             if not chunk:
                 raise PolicyError("Policy exited before replying")

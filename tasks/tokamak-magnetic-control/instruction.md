@@ -115,6 +115,12 @@ Keep one logical checkpoint, one controller's parameters serving all seven cases
 inference cheap, as on a real plasma control system: `/workspace/contract.md` sets a 0.5 ms median
 per-step computation (a slower package scores 0) and at most 1,000,000 learned parameters.
 
+A policy error in any episode or during the final latency check invalidates the whole submission
+(score 0). Reply to each `reset`, `act` and `close` request within 120 seconds by default, including
+request transfer and any startup work before the first reply. Flush each JSON line. Acknowledge
+`close` with `"closed": true` and exit with status 0 within a further 120 seconds. Test the full
+lifecycle, including shutdown. These timeouts are separate from the 0.5 ms median latency gate.
+
 The package may be read at any moment, so replace it atomically, as the starter's `publish.py`
 does. Keep experiment archives, optimizer state and old models under `/workspace/research`,
 outside the published package.

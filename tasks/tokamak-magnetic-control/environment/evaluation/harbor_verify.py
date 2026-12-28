@@ -73,11 +73,24 @@ LATENCY_LIMIT_MS = 1e3 * 5e-4
 NULL_POLICY = HERE / "null_policy"
 
 
+def null_call(operation, *args, **kwargs):
+    """Failures of the evaluator's own reference process are infrastructure errors."""
+    try:
+        return operation(*args, **kwargs)
+    except protocol.PolicyError as error:
+        name = getattr(operation, "__name__", "operation")
+        raise protocol.InfrastructureError(f"null policy {name} failed: {error}") from error
+
+
 def open_null_policy(case_name, env, out, tag, timeout):
     """The null policy, reset for this case; timed on every step next to the submission."""
-    null = protocol.Policy(NULL_POLICY, out / f"null-{tag}.stderr", timeout=timeout)
-    null.reset({"environment": case_name, "family": CASES[case_name].family, "seed": -1},
-               [env.n_obs], [env.n_active], (-env.vmax).tolist(), env.vmax.tolist())
+    null = null_call(protocol.Policy, NULL_POLICY, out / f"null-{tag}.stderr", timeout=timeout)
+    try:
+        null_call(null.reset, {"environment": case_name, "family": CASES[case_name].family, "seed": -1},
+                  [env.n_obs], [env.n_active], (-env.vmax).tolist(), env.vmax.tolist())
+    except Exception:
+        null.abort()
+        raise
     return null
 
 
@@ -192,10 +205,7 @@ def run_case_stream(args, seeds, queue):
                 packed = protocol.unpack(obs)
                 if step % 2 == 0:
                     action = policy.act(packed)
-                try:
-                    null.act(packed)
-                except protocol.PolicyError as error:   # our reference process, never the submission's fault
-                    raise protocol.InfrastructureError(f"null policy failed: {error}") from error
+                null_call(null.act, packed)
                 if step % 2 == 1:
                     action = policy.act(packed)
                 step += 1
@@ -218,7 +228,7 @@ def run_case_stream(args, seeds, queue):
             summary = env.episode_summary()
             lat = np.array(policy.latencies[n0:])
             null_lat = np.array(null.latencies[m0:])
-            null.close()
+            null_call(null.close)
             null = None
             n = min(len(lat), len(null_lat))
             null_ms = float(np.median(null_lat) * 1e3) if len(null_lat) else None
@@ -337,24 +347,22 @@ def measure_latency(cases, submission, out, timeout):
         observations = np.load(path)
         meta = json.loads((out / case / "timing-context.json").read_text())
         policy = protocol.Policy(submission, out / case / "policy-timing.stderr", timeout=timeout)
-        null = protocol.Policy(NULL_POLICY, out / case / "null-timing.stderr", timeout=timeout)
+        null = None
         try:
+            null = null_call(protocol.Policy, NULL_POLICY, out / case / "null-timing.stderr", timeout=timeout)
             policy.reset(meta["context"], [meta["n_obs"]], [meta["n_active"]], meta["low"], meta["high"])
-            null.reset({"environment": case, "family": CASES[case].family, "seed": -1},
-                       [meta["n_obs"]], [meta["n_active"]], meta["low"], meta["high"])
+            null_call(null.reset, {"environment": case, "family": CASES[case].family, "seed": -1},
+                      [meta["n_obs"]], [meta["n_active"]], meta["low"], meta["high"])
             for i, o in enumerate(observations):
                 packed = protocol.unpack(o)
                 if i % 2 == 0:
                     policy.act(packed)
-                try:
-                    null.act(packed)
-                except protocol.PolicyError as error:
-                    raise protocol.InfrastructureError(f"null policy failed: {error}") from error
+                null_call(null.act, packed)
                 if i % 2 == 1:
                     policy.act(packed)
             d = np.array(policy.latencies) - np.array(null.latencies)
             policy.close()
-            null.close()
+            null_call(null.close)
             policy = null = None
         finally:
             if policy is not None:

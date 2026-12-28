@@ -68,6 +68,13 @@ limited to 64 MiB. The process serves many episodes and many cases.
    ```
 3. `close` ends the process: reply `{"request_id":"...","closed":true}` and exit 0.
 
+The verifier uses `--policy-timeout` (default 120 seconds) for each request. Writing the
+request and receiving the complete newline-terminated response share one deadline. Flush
+every reply. After the `close` acknowledgement, the process has a separate timeout of the
+same duration to exit with status 0. A submission protocol error or timeout in any episode
+or in the latency replay gives the entire package a score of 0. Failures of the verifier's
+own null controller are infrastructure errors. The 0.5 ms median computation gate is separate.
+
 ## Observation layout (`tokagym-mastu/v0.2`)
 
 Concatenated float64 vector, length 585:
