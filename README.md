@@ -64,7 +64,9 @@ In FrontierAI4S v0.1, we evaluated Claude Fable 5.2 and GPT-6 Astra across **20 
 - Both agents substantially improve upon their starting recipes, but neither reaches the frontier on average.
 - Agents discover new architectures, training strategies, and domain-specific algorithms.
 
-Normalized scores are anchored at 0 for the trivial control, 0.5 for the frontier reference, and 1 for the metric maximum.
+[Normalize raw rewards and curves](EVALUATING.md#scores) on the leaderboard scale.
+The effective frontier maps to 0.5 and the metric maximum to 1. The trivial control maps to 0
+unless it sets the frontier itself.
 
 <p align="center">
   <a href="docs/assets/score-per-task.png">

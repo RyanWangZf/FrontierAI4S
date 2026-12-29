@@ -1,0 +1,102 @@
+{
+  "atomistic-materials": {
+    "trivial": 0.0,
+    "frontier": 0.8857789686832326,
+    "baseline": 0.7496826655961661
+  },
+  "brain-computer-interface-decoding": {
+    "trivial": 0.0,
+    "frontier": 0.6086197627196381,
+    "baseline": 0.4173809789123482
+  },
+  "crystal-structure-generation": {
+    "trivial": 0.0038,
+    "frontier": 0.32680000000000003,
+    "baseline": 0.0892
+  },
+  "earth-observation-pretraining-transfer": {
+    "trivial": 0.0,
+    "frontier": 0.489233280833348,
+    "baseline": 0.32463790696277217
+  },
+  "fluid-flow-control": {
+    "trivial": 0.0,
+    "frontier": 0.14696033342306028,
+    "baseline": 0.0
+  },
+  "fruit-fly-neuron-reconstruction": {
+    "trivial": 0.0014548493585074553,
+    "frontier": 1.7442489479435608e-05,
+    "baseline": 2.214589e-05
+  },
+  "genome-sequence-to-function": {
+    "trivial": 0.0,
+    "frontier": 0.6762994314523355,
+    "baseline": 0.2116771661222138
+  },
+  "mass-spectrometry-molecule-retrieval": {
+    "trivial": 0.0758324131977493,
+    "frontier": 0.47767145135566186,
+    "baseline": 0.40248348143084983
+  },
+  "molecular-pretraining-transfer": {
+    "trivial": 0.4700163891412415,
+    "frontier": 0.7610424644475811,
+    "baseline": 0.698202129516495
+  },
+  "natural-disease-progression": {
+    "trivial": 0.1132818674870691,
+    "frontier": 0.30733388757596325,
+    "baseline": 0.236256716
+  },
+  "pde-surrogate": {
+    "trivial": 0.3105392803996416,
+    "frontier": 0.39166,
+    "baseline": 0.3127
+  },
+  "probabilistic-global-weather": {
+    "trivial": 0.74056,
+    "frontier": 0.83746,
+    "baseline": 0.68065
+  },
+  "protein-design": {
+    "trivial": 0.0,
+    "frontier": 0.33827554599075405,
+    "baseline": 0.04193368404272278
+  },
+  "protein-folding-prediction": {
+    "trivial": 0.07205617283950617,
+    "frontier": 0.7653654878048781,
+    "baseline": 0.0272
+  },
+  "protein-sequence-modeling": {
+    "trivial": 0.00020101677056788558,
+    "frontier": 0.6126023837200013,
+    "baseline": 0.5366272198478498
+  },
+  "single-cell-perturbation-prediction": {
+    "trivial": 0.0,
+    "frontier": 0.15673459864747646,
+    "baseline": 0.09248761905367955
+  },
+  "surface-code-decoding": {
+    "trivial": 0.5816384615384615,
+    "frontier": 0.7678591444693399,
+    "baseline": 0.75569
+  },
+  "target-based-drug-screening": {
+    "trivial": 0.019822126078979534,
+    "frontier": 0.4544,
+    "baseline": 0.16638503257592024
+  },
+  "timeseries-forecasting": {
+    "trivial": 0.0036919698345322383,
+    "frontier": 0.4822834323422265,
+    "baseline": 0.19347315873897375
+  },
+  "tokamak-magnetic-control": {
+    "trivial": 0.0,
+    "frontier": 0.3047619047619048,
+    "baseline": 0.3047619047619048
+  }
+}
