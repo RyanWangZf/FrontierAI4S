@@ -12,6 +12,7 @@ task's own verifier.
 | `selftest.sh` | install check on a 1-minute task (no GPU): expect reward 1 and a few resumed turns |
 | `submission.py` | automatic filesystem watcher, host archive server and numbered submission metadata |
 | `score_submissions.sh NAME [all\|final\|sampled] [K]` | score the archived code; results stay in each numbered directory |
+| `score_submissions.sh NAME dev-best MANIFEST.json` | [Replay strict dev improvements](DEV_BEST.md) after research, with exact archive IDs and hashes |
 | `snapshot.sh` | legacy polling collector (grace-window boundary or `LEGACY_SNAPSHOTS=1`) |
 | `score_snapshots.sh NAME [K]` | scores K snapshots spread over the run plus the last: reward over time in `curve.tsv` |
 | `run_trial.sh`, `run_verify.sh` | the two halves of `run.sh` |
