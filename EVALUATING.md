@@ -108,14 +108,37 @@ Claude Code 2.1.319 with `CLAUDE_MODEL=anthropic/claude-fable-5-2 CLAUDE_REASONI
 
 ### Scores
 
-- **Task score.** `reward` in `results/NAME/reward.json` is the task's score, the number the leaderboard reports.
-- **Overall score.** The equal-weight mean over the 20 tasks of the final reward, each bounded to [0, 1]. A few
-  tasks can report a negative `signed_score`; it is drawn on single-task curves but never averaged.
-- **Curves.** Read a task's `curve.tsv` as a step function: each value holds until the next scored point, and the
-  value is 0 before the first published package. The overall curve is the mean of the 20 step functions at each
-  hour.
+The verifier writes the **raw task reward** to `results/NAME/reward.json`. To reproduce
+the [leaderboard](https://openssi.dev/frontier-ai4s/) scale, run these commands from the
+repository root with Python 3. No network access or additional packages are needed.
+
+```bash
+python3 runner/leaderboard.py crystal-structure-generation --reward 0.4172
+python3 runner/leaderboard.py crystal-structure-generation --result "$EVAL_ROOT/results/NAME/reward.json"
+python3 runner/leaderboard.py crystal-structure-generation --curve "$EVAL_ROOT/results/NAME/curve.tsv" > normalized.tsv
+```
+
+Use the task slug for the run and replace `NAME` with its result directory name.
+The first example gives a normalized score of about 0.56714. Single results are printed as
+JSON. Curve output preserves the input columns and appends `normalized_reward`. Use the
+task's `reward` in [0, 1]. Component metrics, percentages and `signed_score` have different scales.
+
+- **Task score.** The [public formula](https://openssi.dev/frontier-ai4s/assets/core.js)
+  interpolates linearly from the trivial control (0) to the effective frontier (0.5),
+  then to the metric maximum (1). Scores below the floor map to zero. If the trivial control
+  equals or beats the frontier reference, the control sets the frontier and raw zero sets
+  the floor. This happens in fruit fly reconstruction. The starting recipe (baseline)
+  is scored by the same formula and can have a nonzero normalized score.
+- **Overall score.** Average the 20 normalized final scores with equal weight.
+- **Curves.** At each time, use the latest normalized submission score for each task,
+  starting at zero before its first submission. Average those 20 values for the overall curve.
 - **Submission window.** A package changed in the window is scored apart (`reward-grace.json`). It is not part of
   the 48-hour result.
+
+[The bundled anchors](runner/leaderboard_anchors.json) preserve the full precision of
+`trivial`, `frontier` and `baseline` for each task slug in the
+[public data](https://openssi.dev/frontier-ai4s/data/ssi.js) snapshot `2026-11-18T0026Z`.
+Use these values for reproducibility. Task READMEs may round them.
 
 ## 5. Testing a different model or agent
 
