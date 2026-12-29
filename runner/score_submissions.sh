@@ -1,17 +1,23 @@
 #!/usr/bin/env bash
 # Score archived packages only. Keep results next to the exact numbered code.
 #   score_submissions.sh NAME [all|final|sampled] [K]
+#   score_submissions.sh NAME dev-best MANIFEST.json
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; source "$here/config.sh"
 name=$1; policy=${2:-all}; k=${3:-6}; out="$EVAL_ROOT/results/$name"; root="$out/submissions"
 task=$(cat "$out/task"); [ ! -f "$out/tasks_dir" ] || export TASKS_DIR=$(cat "$out/tasks_dir")
 # Prevent duplicate workers (including post-hoc retries) for this run.
 exec 8>"$root/.score.lock"; flock 8
-ids=$(python3 "$here/submission.py" picks "$root" "$policy" "$k")
+if [ "$policy" = dev-best ]; then
+  [ "$#" -eq 3 ] || { echo "Expected NAME dev-best MANIFEST.json" >&2; exit 2; }
+  ids=$(python3 "$here/dev_best.py" "$root" "$3" --ids)
+else
+  ids=$(python3 "$here/submission.py" picks "$root" "$policy" "$k")
+fi
 while IFS= read -r id; do
   [ -n "$id" ] || continue
   entry="$root/$id"
-  if python3 - "$entry" <<'PY'
+  if [ "$policy" != dev-best ] && python3 - "$entry" <<'PY'
 import json, pathlib, sys
 m = json.loads((pathlib.Path(sys.argv[1]) / "metadata.json").read_text())
 sys.exit(0 if m["evaluation_status"] == "completed" else 1)
@@ -53,4 +59,13 @@ PY
     echo "[submission $id] verification failed; see $entry/verify.log" >&2
   fi
 done <<< "$ids"
-python3 "$here/submission.py" curve "$root"
+if [ "$policy" = dev-best ]; then
+  # Keep the standard submission curve separate from dev-selected test results.
+  pending=$(python3 "$here/dev_best.py" "$root" "$3" --ids)
+  if [ -n "$pending" ]; then
+    echo "Dev-best replay incomplete. Pending IDs: $pending" >&2
+    exit 1
+  fi
+else
+  python3 "$here/submission.py" curve "$root"
+fi
