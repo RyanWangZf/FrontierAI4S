@@ -17,6 +17,10 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; source "$here/config.sh"
 task=$1; name=${2:-$task-$AGENT_KIND-$(date -u +%Y%m%d-%H%M%S)}
+if [[ ${RUNNER_BACKEND:-docker} == apptainer ]]; then
+  export DEFER_SCORING="${DEFER_SCORING:-0}"
+  exec "$here/run_trial.sh" "$name" "$task" "${HOURS:-}"
+fi
 research_seconds=$(resolve_research_seconds "${HOURS:-}")
 out="$EVAL_ROOT/results/$name"
 [[ "$name" =~ ^[a-zA-Z0-9_.-]+$ && "$name" != "." && "$name" != ".." ]] || { echo "Invalid trial name" >&2; exit 1; }
@@ -41,7 +45,11 @@ for _ in $(seq 1 100); do
 done
 [ -S "$submit_dir/socket" ] || { echo "Submission server did not start" >&2; exit 1; }
 export FRONTIER_SUBMIT_SOCKET_DIR="$submit_dir"
-echo "[run] $name: $AGENT_KIND on $task (research seconds: ${research_seconds:-unlimited}, API-only budget: ${API_BUDGET_USD:-unlimited}, total budget: ${TOTAL_BUDGET_USD:-unlimited}, GPUs: ${GPUS:-task})"
+if [[ ${FRONTIER_ELASTIC:-} == 1 ]]; then
+  echo "[run] $name: $AGENT_KIND on $task (shared API + remote GPU budget USD: $API_BUDGET_USD)"
+else
+  echo "[run] $name: $AGENT_KIND on $task (research seconds: ${research_seconds:-unlimited}, API-only budget: ${API_BUDGET_USD:-unlimited}, total budget: ${TOTAL_BUDGET_USD:-unlimited}, GPUs: ${GPUS:-task})"
+fi
 "$here/run_trial.sh" "$name" "$task" "${HOURS:-}" > "$out/trial.log" 2>&1 &
 trial_pid=$!
 until $DOCKER ps --format '{{.Names}}' | grep -q "^run-$name$" || ! kill -0 $trial_pid 2>/dev/null; do sleep 5; done

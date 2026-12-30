@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,7 @@ import yaml
 from .recipe import profile, recipe
 
 REPO = Path(__file__).resolve().parents[2]
+SUFFIX = {"docker": "tar", "enroot": "sqsh"}
 
 
 def inspect(tag, platform):
@@ -23,8 +25,15 @@ def inspect(tag, platform):
     return image["Id"]
 
 
-def build(repo, spec, tmp):
-    dockerfile = repo / spec["dockerfile"]
+def build(repo, spec, rendered, tmp):
+    source = repo / spec["dockerfile"]
+    dockerfile = source
+    if "recipe_sha256" in spec:
+        dockerfile = tmp / "Dockerfile"
+        dockerfile.write_bytes(rendered)
+        ignore = source.with_name(source.name + ".dockerignore")
+        if ignore.is_file():
+            shutil.copyfile(ignore, tmp / "Dockerfile.dockerignore")
     iid = tmp / "iid"
     cmd = ["docker", "build", "--platform", spec["platform"], "--iidfile", str(iid),
            "-t", spec["tag"], "-f", str(dockerfile)]
@@ -51,29 +60,36 @@ def write_record(path, data, tmp):
     staged.replace(path)
 
 
-def export(spec, image_id, out, tmp):
-    staged = tmp / "image.tar"
-    cmd = ["docker", "image", "save", "-o", str(staged), spec["tag"]]
+def export(spec, image_id, fmt, out, tmp):
+    staged = tmp / ("image." + SUFFIX[fmt])
+    if fmt == "docker":
+        cmd = ["docker", "image", "save", "-o", str(staged), spec["tag"]]
+    else:
+        cmd = ["enroot", "import", "-o", str(staged), "dockerd://" + spec["tag"]]
     subprocess.run(cmd, check=True)
     if inspect(spec["tag"], spec["platform"]) != image_id:
         raise ValueError("tag changed during export")
     if not staged.stat().st_size:
         raise ValueError("empty image export")
+    if fmt == "enroot":
+        with staged.open("rb") as stream:
+            if stream.read(4) != b"hsqs":
+                raise ValueError("invalid SquashFS header")
     digest = checksum(staged)
-    name = f"{spec['track']}-{digest}.tar"
+    name = f"{spec['track']}-{digest}.{SUFFIX[fmt]}"
     staged.replace(out / name)
     return dict(file=name, sha256=digest, bytes=(out / name).stat().st_size)
 
 
-def process(action, repo, spec, out):
+def process(action, repo, spec, rendered, fmt, out):
     local = out / (spec["track"] + ".docker.json")
-    manifest = out / (spec["track"] + ".tar.json")
+    manifest = out / (spec["track"] + "." + SUFFIX[fmt] + ".json")
     if action == "verify":
         record = json.loads(manifest.read_text())
         if record["spec"] != spec:
             raise ValueError("build plan does not match manifest")
         item = record["artifact"]
-        name = f"{spec['track']}-{item['sha256']}.tar"
+        name = f"{spec['track']}-{item['sha256']}.{SUFFIX[fmt]}"
         path = out / name
         if (item["file"] != name or path.name != name or path.is_symlink()
                 or not path.is_file() or path.stat().st_size != item["bytes"]
@@ -84,14 +100,14 @@ def process(action, repo, spec, out):
     with tempfile.TemporaryDirectory(dir=out) as directory:
         tmp = Path(directory)
         if action == "build":
-            image_id = build(repo, spec, tmp)
+            image_id = build(repo, spec, rendered, tmp)
             write_record(local, dict(spec=spec, image_id=image_id), tmp)
         else:
             record = json.loads(local.read_text())
             if record["spec"] != spec or inspect(spec["tag"], spec["platform"]) != record["image_id"]:
                 raise ValueError("build recipe or Docker image changed, rebuild first")
             if action == "export":
-                record["artifact"] = export(spec, record["image_id"], out, tmp)
+                record["artifact"] = export(spec, record["image_id"], fmt, out, tmp)
                 write_record(manifest, record, tmp)
 
 
@@ -102,6 +118,7 @@ def main(argv=None, repo=REPO):
     selection.add_argument("--track", action="append", help="exact task name, repeatable")
     selection.add_argument("--all", action="store_true")
     parser.add_argument("--profile", default="docker-amd64", help="built-in name or a JSON file")
+    parser.add_argument("--format", choices=SUFFIX, help="override the profile export format")
     parser.add_argument("--output", type=Path, default=Path("image-artifacts"))
     opts = parser.parse_args(argv)
     available = sorted(t.parent.name for t in (repo / "tasks").glob("*/task.toml"))
@@ -110,17 +127,18 @@ def main(argv=None, repo=REPO):
         parser.error("no tasks found or unknown track requested")
     try:
         config = profile(opts.profile)
+        fmt = opts.format or config["export"]
         plans = [recipe(repo, name, config) for name in names]
     except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as exc:
         parser.error(str(exc))
     if opts.action == "plan":
-        print(json.dumps({"format": "docker", "images": plans}, indent=2))
+        print(json.dumps({"format": fmt, "images": [s for s, _ in plans]}, indent=2))
         return 0
     failed = []
-    for spec in plans:
+    for spec, rendered in plans:
         name = spec["track"]
         try:
-            process(opts.action, repo, spec, opts.output.resolve())
+            process(opts.action, repo, spec, rendered, fmt, opts.output.resolve())
             print(f"{name} {opts.action} OK", flush=True)
         except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
             failed.append(name)

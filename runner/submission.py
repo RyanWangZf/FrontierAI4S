@@ -290,7 +290,7 @@ class Inotify:
         os.close(self.fd)
 
 
-def watch(package, address, ready, quiet=2.0):
+def watch(package, address, ready, quiet=2.0, *, local_root=None):
     """Capture atomic directory publication promptly; debounce in-place edits.
 
     inotify is not a versioned filesystem: overwritten versions during a
@@ -325,7 +325,10 @@ def watch(package, address, ready, quiet=2.0):
             if not package.is_dir() or not any(package.iterdir()):
                 continue
             try:
-                sid = submit(package, address, event_time)
+                if local_root is None:
+                    sid = submit(package, address, event_time)
+                else:
+                    sid = archive_local(local_root, package, "agent", event_time)
                 print("captured submission " + sid, flush=True)
             except (OSError, ValueError, RuntimeError, EOFError, subprocess.CalledProcessError) as exc:
                 print(f"submission capture deferred: {exc}", file=sys.stderr, flush=True)
@@ -427,6 +430,7 @@ def main():
     p.add_argument("ready", type=Path)
     p.add_argument("--address", type=Path, default=Path(SOCKET))
     p.add_argument("--quiet", type=float, default=2.0)
+    p.add_argument("--local-root", type=Path)
     p = sub.add_parser("check-package")
     p.add_argument("entry", type=Path)
     p = sub.add_parser("archive")
@@ -450,7 +454,7 @@ def main():
     if args.command == "serve":
         serve(args.root, args.address)
     elif args.command == "watch":
-        watch(args.package, args.address, args.ready, args.quiet)
+        watch(args.package, args.address, args.ready, args.quiet, local_root=args.local_root)
     elif args.command == "check-package":
         sys.exit(0 if package_hash(args.entry / "code") ==
                  read_json(args.entry / "metadata.json")["content_hash"] else 1)

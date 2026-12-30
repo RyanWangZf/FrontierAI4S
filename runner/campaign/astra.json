@@ -1,0 +1,9 @@
+{
+  "task": "surface-code-decoding",
+  "model": "gpt-6.3-astra",
+  "backend": "remote-slurm",
+  "total_usd": "10",
+  "gpu_type": "H100",
+  "gpu_hourly_usd": "2.50",
+  "max_gpus": 1
+}
