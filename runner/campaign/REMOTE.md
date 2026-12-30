@@ -23,6 +23,37 @@ workspaces, see other trials' job records or choose host output paths.
 Every trial gets a unique remote directory. Sync updates shared code within
 a trial, so use separate subdirectories for concurrent code revisions.
 
+The trial CLI exposes queue hints through `remote-slurm status`. The histogram
+`cluster.free_nodes_by_available_gpus` counts idle and mixed nodes by exact
+free GPU count in the configured partition. It cannot predict CPU, memory or
+priority eligibility. Missing telemetry is null. Pending entries include
+`reason`, `pending_minutes` and `estimated_wait_minutes`.
+
+For sites configured with either batch partition, `cluster.partitions` reports
+`batch` and `batch_short`. Each has `max_minutes`, GPU and host RAM summaries
+and a `queue` object with visible pending and running job counts and a breakdown
+of pending reasons. A failed queue query yields null. A job listed in multiple
+partitions counts once in each. These partitions can share physical nodes.
+
+The agent can pass `--partition batch` (240 minutes maximum) or
+`--partition batch_short` (120 minutes maximum) to both `plan` and `submit`.
+Omitting the flag keeps the configured partition. GPU admission and cost
+reservations span both queues. The runner never moves an existing job.
+
+Both `plan` and `submit` accept optional per-node host memory such as
+`--mem 128G`. Use a positive whole number with M, G or T. Omitting the
+flag preserves the site's Slurm default, which can reserve an entire node's
+RAM. `cluster.max_unallocated_ram_mib_by_available_gpus` reports the maximum
+configured minus allocated memory in MiB on a single node per GPU bucket.
+This measures scheduler capacity. It does not measure process RSS or GPU VRAM.
+A successful plan checks runner limits and cannot guarantee placement.
+
+An agent can request withdrawal of one pending research allocation with
+`remote-slurm cancel JOB_ID`. The controller checks the trial and campaign and
+filters by ID, user, name and pending state at Slurm. A receipt acknowledges
+the request only. Check status for the final state and settled charges before
+submitting replacement shards. The agent writes and coordinates the shards.
+
 The host submits one node per request. A trusted compute worker resolves
 the allocated GPU UUIDs and starts an overlapping Pyxis step within that
 allocation. It checks CUDA device count and type before executing the script.
@@ -85,8 +116,9 @@ The existing [batch commands](README.md) accept the same configuration
 after filling in the other providers. Neither path preallocates a GPU.
 
 The model decides when to submit jobs and when to resume from checkpoints.
-A job can run for at most four hours. There is no automatic resubmission or
-cancellation. Exit from the agent does not terminate remote jobs. With `remote.json` only, the API
+Each job can run for up to four hours. The agent decides whether to withdraw
+a pending request and how to split work across new jobs. Remote jobs continue after the agent exits. With
+`remote.json` only, the API
 budget and remote GPU costs are independent. See `budget.json` for inference
 and `remote-usage.json` in the same trial results directory for GPU usage.
 GPU-hours use completed allocation rows from sacct (elapsed seconds times

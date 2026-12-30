@@ -168,7 +168,7 @@ def bridge(config, *, metering=None):
 
 
 def inspect(config_path):
-    reply = invoke(config_path, ["status"])
+    reply = invoke(config_path, ["status", "--accounting-only"])
     if reply["code"]:
         raise ValueError("remote-slurm status failed: " + reply["output"])
     data = json.loads(reply["output"])

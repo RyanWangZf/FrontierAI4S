@@ -156,7 +156,15 @@ Read JSON on stdout and check the exit code. Each request gets a unique
 directory with run.sh, record.json, srun.log, stdout.log and stderr.log.
 Status reconciles records across partitions and lists active requests and
 the five most recently submitted finished jobs. Inspect record.json for
-older jobs. The CLI never cancels jobs.
+older jobs. Only the [trial CLI](campaign/REMOTE.md) can request cancellation,
+and only for a pending research job in its own trial and campaign.
+
+Use the same options for `plan` and `submit`. Set per-node host memory with
+`--mem 128G`, or omit it to keep the site default. For sites configured with
+`batch` or `batch_short`, compare `cluster.partitions` in the status response
+and choose `--partition batch` or `--partition batch_short`. The corresponding
+time limits are 240 and 120 minutes. The runner preserves the configured
+partition when you omit the option.
 
 If an ID is missing, check status again before retrying. Accounting lag,
 unknown GPU jobs, inconsistent allocations or failed scheduler queries

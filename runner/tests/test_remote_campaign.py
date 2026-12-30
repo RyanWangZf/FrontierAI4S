@@ -155,6 +155,148 @@ print(json.dumps(dict(type="turn.completed",usage=dict(input_tokens=1000,cached_
             self.assertIn("insufficient shared budget", second["output"])
             self.assertEqual(len(list(self.root.glob("fa-*"))), 1)
 
+    def test_partition_choice(self):
+        self.site.update(partition="batch")
+        self.tool("sinfo", """
+case "$*" in
+    *batch_short*) echo 'mixed|gpu:8|gpu:6|512000|384000' ;;
+    *) echo 'idle|gpu:8|gpu:0|512000|0' ;;
+esac
+""")
+        self.tool("squeue", """
+case "$*" in
+    *%P*) echo 'batch|PENDING|Priority'
+          echo 'batch_short,batch|PENDING|QOSGrpNodeLimit'
+          echo 'batch_short|RUNNING|None' ;;
+    *) cat "$MOCK/queue" ;;
+esac
+""")
+        with remote.bridge(self.site) as (_, path):
+            def request(action, *args):
+                return remote.invoke(path, [action, "split", "trial.sh", *args])
+
+            status = json.loads(remote.invoke(path, ["status"])["output"])
+            parts = status["cluster"]["partitions"]
+            self.assertEqual(parts["batch"]["queue"]["pending"], 2)
+            short = parts["batch_short"]
+            self.assertEqual(short["max_minutes"], 120)
+            self.assertEqual(short["queue"], dict(pending=1, running=1, pending_reasons={"QOSGrpNodeLimit": 1}))
+            self.assertEqual(short["max_unallocated_ram_mib_by_available_gpus"], {"2": 128000})
+            self.assertEqual(status["cluster"]["free_nodes_by_available_gpus"], {"8": 1})
+            default = json.loads(request("plan", "--minutes", "240")["output"])
+            self.assertEqual(default["partition"], "batch")
+            self.assertIn("--partition=batch", default["command"])
+            for action in ("plan", "submit"):
+                for part, minutes in (("interactive", "30"), ("batch,batch_short", "30"), ("batch_short", "121")):
+                    self.assertNotEqual(request(action, "--partition", part, "--minutes", minutes)["code"], 0)
+            self.assertFalse(list(self.root.glob("fa-*")))
+            for action in ("plan", "submit"):
+                reply = request(action, "--partition", "batch_short", "--minutes", "120", "--mem", "64G")
+                self.assertEqual(reply["code"], 0, reply)
+                record = json.loads(reply["output"])
+                self.assertEqual(record["partition"], "batch_short")
+                self.assertEqual([a for a in record["command"] if a.startswith("--partition=")],
+                                 ["--partition=batch_short"])
+                self.assertIn("--mem=64G", record["command"])
+            self.assertEqual(remote.inspect(path)["active"][0]["partition"], "batch_short")
+            blocked = request("plan", "--partition", "batch", "--gpus", "2")
+            self.assertIn("GPU or node limit exceeded", blocked["output"])
+            self.tool("squeue", 'case "$*" in *%P*) exit 1 ;; *) cat "$MOCK/queue" ;; esac')
+            degraded = json.loads(remote.invoke(path, ["status"])["output"])
+            self.assertIsNone(degraded["cluster"]["partitions"]["batch_short"]["queue"])
+            self.assertEqual(degraded["gpus"], 1)
+
+    def test_host_memory_request(self):
+        with remote.bridge(self.site) as (_, path):
+            def request(action, *opts):
+                return remote.invoke(path, [action, "memory", "trial.sh", "--gpus", "2", *opts])
+
+            default = json.loads(request("plan")["output"])
+            self.assertFalse(any(x.startswith("--mem=") for x in default["command"]))
+            for invalid in ("0", "0G", "-1G", "12.5G", "8GB", "64G --exclusive"):
+                self.assertNotEqual(request("submit", "--mem", invalid)["code"], 0)
+            self.assertFalse(list(self.root.glob("fa-*")))
+            for action in ("plan", "submit"):
+                reply = request(action, "--mem", "128g")
+                self.assertEqual(reply["code"], 0, reply)
+                job = json.loads(reply["output"])
+                self.assertEqual(job["mem"], "128G")
+                self.assertIn("--mem=128G", job["command"])
+                self.assertIn("--gres=gpu:2", job["command"])
+            self.assertEqual(remote.inspect(path)["active"][0]["mem"], "128G")
+
+    def test_queue_hints_and_pending_withdrawal(self):
+        self.site.update(partition="batch", shared_budget=dict(
+            total_usd="20", api_cost_usd="1", gpu_hourly_usd="2.50"))
+        self.tool("sinfo", """
+echo 'idle|gpu:8|gpu:0|2058240|0'
+echo 'mixed|gpu:h100:8(S:0-1)|gpu:h100:6(IDX:0-4,6)|2058240|1843200'
+echo 'mixed|gpu:8|gpu:6|2058240|2000000'
+echo 'planned|gpu:8|gpu:0'
+echo 'drained|gpu:8|gpu:0'
+echo 'mixed|gpu:8|gpu:8'
+""")
+        self.tool("scancel", 'echo "$*" >> "$MOCK/cancels"')
+        self.tool("squeue", """
+case "$*" in
+    *%V*) cat "$MOCK/times" ;;
+    *) cat "$MOCK/queue" ;;
+esac
+""")
+        with remote.bridge(self.site) as (_, path):
+            def call(*args, ok=True):
+                reply = remote.invoke(path, list(args))
+                self.assertEqual(reply["code"] == 0, ok, reply)
+                if ok:
+                    return json.loads(reply["output"])
+
+            job = call("submit", "shard", "trial.sh", "--gpus", "2")
+            name = job["name"]
+            receipt = self.base / "cancels"
+            call("cancel", "42", ok=False)  # already running
+            self.queue.write_text(self.queue.read_text().replace("RUNNING", "PENDING"))
+            times = self.base / "times"
+            times.write_text(f"42|{name}|PENDING|2020-01-01T00:00:00|N/A|Priority\n")
+            state = call("status")
+            self.assertEqual(state["cluster"]["free_nodes_by_available_gpus"], {"8": 1, "2": 2})
+            self.assertEqual(state["cluster"]["max_unallocated_ram_mib_by_available_gpus"],
+                             {"8": 2058240, "2": 215040})
+            pending = state["active"][0]
+            self.assertEqual(pending["reason"], "Priority")
+            self.assertEqual(pending["cancel_command"], "remote-slurm cancel 42")
+            self.assertGreater(pending["pending_minutes"], 0)
+            self.assertIsNone(pending["estimated_wait_minutes"])
+            times.write_text(times.read_text().replace("N/A", "2099-01-01T00:00:00"))
+            self.assertGreater(call("status")["active"][0]["estimated_wait_minutes"], 0)
+            self.tool("sinfo", "exit 1")
+            self.tool("squeue", 'case "$*" in *%V*) exit 1 ;; *) cat "$MOCK/queue" ;; esac')
+            degraded = call("status")
+            self.assertIsNone(degraded["cluster"]["free_nodes_by_available_gpus"])
+            self.assertIsNone(degraded["active"][0]["pending_minutes"])
+            self.assertEqual(degraded["budget"], state["budget"])
+            self.assertNotIn("cluster", remote.inspect(path))
+            for bad in ("0", "5", "42,5", "42_1", "--all", "42.batch"):
+                call("cancel", bad, ok=False)
+            with remote.bridge(dict(self.site, trial_scope="other")) as (_, other):
+                self.assertNotEqual(remote.invoke(other, ["cancel", "42"])["code"], 0)
+            self.assertFalse(receipt.exists())
+            self.assertEqual(call("cancel", "42")["cancel_requested"], "42")
+            self.assertIn(f"--name={name} 42", receipt.read_text())
+            self.assertIn("--ctld --state=PENDING --user=", receipt.read_text())
+            self.assertEqual(call("status")["budget"], state["budget"])
+            self.queue.write_text("")
+            self.tool("sacct", f"""
+case "$*" in
+    *ElapsedRaw*) echo '42|{name}|0||CANCELLED by 123' ;;
+    *) echo '42|{name}|CANCELLED by 123' ;;
+esac
+""")
+            final = call("status")
+            self.assertEqual(final["recent"][0]["state"], "CANCELLED")
+            self.assertEqual(float(final["budget"]["reserved_usd"]), 0)
+            call("cancel", "42", ok=False)
+            self.assertEqual(len(receipt.read_text().splitlines()), 1)
+
     def test_bound_cli(self):
         with remote.bridge(self.site) as (public, path):
             def client(*args, ok=True):

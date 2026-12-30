@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 
+from slurm_controller import PARTITION_MINUTES, select_partition
 from slurm_workspace import SSH, lock_workspace, sync, workspace
 
 
@@ -44,6 +45,12 @@ def workspace_request(args, config, host, data):
             raise ValueError("invalid experiment name")
         if not 1 <= args.minutes <= 240 or not 1 <= args.gpus <= config["gpus_per_node"]:
             raise ValueError("request must fit one node and 1–240 minutes")
+        if args.partition is not None or config.get("partition") in PARTITION_MINUTES:
+            data["partition"] = select_partition(config.get("partition"), args.partition, args.minutes)
+        if args.mem is not None:
+            if not re.fullmatch(r"[1-9][0-9]{0,7}[MGT]", args.mem):
+                raise ValueError("expected positive host memory per node, e.g. --mem 128G")
+            data["mem"] = args.mem
         path = args.script
         if path.is_absolute():
             path = path.relative_to(local)
@@ -97,6 +104,12 @@ def request(args, config):
         if not args.campaign:
             raise ValueError("expected campaign ID")
         data["campaign"] = args.campaign
+    if args.action == "cancel":
+        if not config.get("trial_scope") or not re.fullmatch(r"[1-9][0-9]{0,9}", args.job):
+            raise ValueError("expected a single numeric trial job ID")
+        data["job"] = args.job
+    if args.action == "status" and getattr(args, "accounting_only", False):
+        data["accounting_only"] = True
     if args.action == "logs":
         data.update(job=args.job, stream=args.stream)
     if args.action in ("sync", "plan", "submit", "pull"):
@@ -119,6 +132,9 @@ def main():
         start.add_argument("--max-gpus", type=int, required=True)
         commands.add_parser("end-campaign").add_argument("campaign")
         status.add_argument("--campaign")
+    if bound:
+        commands.add_parser("cancel", help="withdraw one pending job in this trial").add_argument("job")
+        status.add_argument("--accounting-only", action="store_true", help=argparse.SUPPRESS)
     logs = commands.add_parser("logs")
     logs.add_argument("job")
     logs.add_argument("--stream", choices=["stdout", "stderr", "srun"], default="stdout")
@@ -142,6 +158,9 @@ def main():
         sub.add_argument("script", type=Path)
         sub.add_argument("--gpus", type=int, default=1)
         sub.add_argument("--minutes", type=int, default=60)
+        sub.add_argument("--partition", choices=tuple(PARTITION_MINUTES),
+                         help="batch (up to 240 minutes) or batch_short (up to 120 minutes)")
+        sub.add_argument("--mem", type=str.upper, help="host RAM per node, e.g. 128G (M/G/T)")
         sub.add_argument("script_args", nargs="*")
     args = parser.parse_args()
     try:

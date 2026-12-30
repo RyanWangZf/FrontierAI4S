@@ -119,6 +119,9 @@ def launch(root, req, name, command, workspace):
                    id=None, state="SUBMITTING", gpus=req["gpus"], minutes=req["minutes"],
                    created=datetime.datetime.now().isoformat(timespec="seconds"),
                    directory=str(work), workspace=str(workspace), command=command)
+        if "mem" in req:
+            job["mem"] = req["mem"]
+        job["partition"] = req["config"].get("partition")
         save(stage / "record.json", job)
         (stage / "srun.log").touch()
         stage.rename(work)
@@ -236,6 +239,160 @@ def shared_budget(report, config, request_seconds=0):
         report["blocked"].append("insufficient shared budget for requested GPU wall time")
 
 
+def gpu_count(field):
+    # Ignore device indices such as (IDX:0-3,6).
+    entries = re.sub(r"\([^)]*\)", "", field).split(",")
+    return sum(int(e.rsplit(":", 1)[1]) for e in entries if e.startswith("gpu:"))
+
+
+def free_gpu_nodes(partition):
+    """Count exact free GPU slots per usable node, excluding planned/draining nodes."""
+    args = ["sinfo", "-N", "-h", "-O", "StateLong:48|,Gres:256|,GresUsed:512|,Memory:24|,AllocMem:24"]
+    if not partition or "," in partition:
+        # Avoid double counting nodes shared across partitions.
+        return None, None
+    args.extend(["--partition", partition])
+    counts, max_ram = {}, {}
+    for line in subprocess.check_output(args, text=True, timeout=5).splitlines():
+        state, capacity, used, *ram = map(str.strip, line.split("|"))
+        if state.lower() not in ("idle", "mixed"):
+            continue
+        if state.lower() == "mixed" and "gpu:" not in used:
+            continue
+        free = gpu_count(capacity) - gpu_count(used)
+        if free > 0:
+            counts[str(free)] = counts.get(str(free), 0) + 1
+            if len(ram) == 2 and all(v.isdecimal() for v in ram):
+                available = max(0, int(ram[0]) - int(ram[1]))
+                max_ram[str(free)] = max(max_ram.get(str(free), 0), available)
+    return counts, max_ram or None
+
+
+PARTITION_MINUTES = {"batch": 240, "batch_short": 120}
+
+
+def select_partition(default, requested, minutes):
+    """Restrict overrides to the two batch queues on sites using this pair."""
+    if requested is not None and (default not in PARTITION_MINUTES or requested not in PARTITION_MINUTES):
+        raise ValueError("partition override requires a batch or batch_short site and target")
+    selected = requested or default
+    limit = PARTITION_MINUTES.get(selected, 240)
+    if type(minutes) is not int or not 1 <= minutes <= limit:
+        raise ValueError(f"{selected} requires 1–{limit} minutes")
+    return selected
+
+
+def queue_counts():
+    """One anonymous snapshot. A multi-partition request competes in each named queue."""
+    stats = {p: dict(pending=0, running=0, pending_reasons={}) for p in PARTITION_MINUTES}
+    rows = subprocess.check_output(
+        ["squeue", "-h", "-p", ",".join(PARTITION_MINUTES), "-t", "PENDING,RUNNING",
+         "-o", "%P|%T|%r"], text=True, timeout=5)
+    for line in rows.splitlines():
+        partitions, state, reason = map(str.strip, line.split("|", 2))
+        if state not in ("PENDING", "RUNNING"):
+            raise ValueError("unexpected queue state")
+        for p in set(partitions.split(",")).intersection(stats):
+            stats[p][state.lower()] += 1
+            if state == "PENDING":
+                # Do not expose free-form job descriptions or lists of unavailable nodes.
+                key = reason.split(",", 1)[0]
+                if not re.fullmatch(r"[A-Za-z]{1,64}", key):
+                    key = "Other"
+                reasons = stats[p]["pending_reasons"]
+                reasons[key] = reasons.get(key, 0) + 1
+    return stats
+
+
+def placement(partition):
+    try:
+        counts, memory = free_gpu_nodes(partition)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        counts, memory = None, None
+    return dict(free_nodes_by_available_gpus=counts, max_unallocated_ram_mib_by_available_gpus=memory)
+
+
+def queue_hints(report, partition, scope):
+    """Optional placement hints. Never block accounting on scheduler telemetry."""
+    cluster = report["cluster"] = dict(
+        partition=partition, free_nodes_by_available_gpus=None,
+        max_unallocated_ram_mib_by_available_gpus=None,
+        memory_hint="Optional --mem 128G on plan and submit sets host RAM per node. "
+                    "Size for peak usage. Omitting it may reserve all node memory.")
+    default_capacity = placement(partition)
+    cluster.update(default_capacity)
+    if partition in PARTITION_MINUTES:
+        cluster["partition_hint"] = (
+            "Choose --partition batch (up to 240 min) or --partition batch_short (up to 120 min) "
+            "on both plan and submit. Compare pending reasons and capacity. Queues share nodes.")
+        try:
+            queues = queue_counts()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            queues = {}
+        options = cluster["partitions"] = {}
+        for p, limit in PARTITION_MINUTES.items():
+            capacity = default_capacity if p == partition else placement(p)
+            options[p] = dict(max_minutes=limit, queue=queues.get(p), **capacity)
+        for job in report["active"]:
+            if "partition" not in job:
+                job["partition"] = next((arg.split("=", 1)[1] for arg in job.get("command", [])
+                                         if arg in ("--partition=batch", "--partition=batch_short")), None)
+    pending = {j["id"]: j for j in report["active"] if j["state"] == "PENDING" and j["id"]}
+    if not pending:
+        return
+    for job in pending.values():
+        job.update(pending_minutes=None, estimated_wait_minutes=None, reason=None)
+    try:
+        lines = subprocess.check_output(
+            ["squeue", "--me", "--all", "-h", "-o", "%i|%j|%T|%V|%S|%r"],
+            text=True, timeout=5).splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return
+    now = time.time()
+    for line in lines:
+        fields = line.split("|", 5)
+        if len(fields) != 6:
+            continue
+        jid, name, state, submitted, start, reason = map(str.strip, fields)
+        job = pending.get(jid)
+        if not job or job["name"] != name or state != "PENDING":
+            continue
+        job["reason"] = reason
+        if scope and not report["blocked"] and job.get("campaign") == report.get("campaign"):
+            job["cancel_command"] = f"remote-slurm cancel {jid}"
+        try:
+            queued_at = datetime.datetime.fromisoformat(submitted).timestamp()
+            job["pending_minutes"] = max(0, int((now - queued_at) // 60))
+            seconds = datetime.datetime.fromisoformat(start).timestamp() - now
+            if seconds >= 0:
+                job["estimated_wait_minutes"] = int((seconds + 59) // 60)
+        except (ValueError, OverflowError, OSError):
+            pass
+
+
+def cancel_pending(root, req, report):
+    """Called under the admission lock after reconciling the live queue."""
+    scope = req["config"].get("trial_scope")
+    jid = req["job"]
+    if not scope or not re.fullmatch(r"[1-9][0-9]{0,9}", jid) or report["blocked"]:
+        raise ValueError("requires a confirmed trial allocation and a single numeric job ID")
+    matches = [j for j in report["active"] + report["recent"] if j["id"] == jid]
+    if len(matches) != 1:
+        raise ValueError("unknown or ambiguous trial job")
+    job = matches[0]
+    name = job["name"]
+    if (job.get("scope") != scope or job.get("campaign") != req.get("campaign")
+            or not re.fullmatch(r"fa-[A-Za-z0-9_-]+-[a-f0-9]{12}", name)
+            or job["state"] != "PENDING"):
+        raise ValueError("only pending research jobs of this trial and campaign can be cancelled")
+    # Filter at the scheduler too, in case the job starts after reconciliation.
+    subprocess.run(["scancel", "--ctld", "--state=PENDING", "--user=" + getpass.getuser(),
+                    "--name=" + name, jid], check=True, timeout=15, stdout=subprocess.PIPE)
+    save(root / name / "cancel-request.json",
+         dict(id=jid, name=name, scope=scope, requested_at=time.time()))
+    return dict(cancel_requested=jid, message="Check status for terminal state and settled budget before replanning.")
+
+
 def run(req):
     config = req["config"]
     for key in ("max_nodes", "max_gpus", "gpus_per_node"):
@@ -262,6 +419,8 @@ def run(req):
             config["max_gpus"] = min(config["max_gpus"], config["trial_max_gpus"])
         report = reconcile(root, config)
         report["campaign"] = req.get("campaign")
+        if req["action"] == "cancel":
+            return cancel_pending(root, req, report)
         if config.get("trial_scope") and (req["action"] == "status" or "shared_budget" in config):
             usage(report)
             if "shared_budget" in config:
@@ -272,6 +431,7 @@ def run(req):
             report["blocked"].append("GPU or node limit exceeded")
         if report["blocked"]:
             return report
+        config["partition"] = select_partition(config.get("partition"), req.get("partition"), req["minutes"])
         name = "fa-" + req["experiment"] + "-" + uuid.uuid4().hex[:12]
         work = root / name
         workspace = root / "workspaces" / req["workspace"]
@@ -279,6 +439,12 @@ def run(req):
                    "--time=" + str(req["minutes"]), "--job-name=" + name,
                    "--chdir=" + str(workspace), "--output=" + str(work / "stdout.log"),
                    "--error=" + str(work / "stderr.log")]
+        if "mem" in req:
+            if not re.fullmatch(r"[1-9][0-9]{0,7}[MGT]", req["mem"]):
+                raise ValueError("invalid per-node host memory")
+            command.append("--mem=" + req["mem"])
+            report["mem"] = req["mem"]
+        report["partition"] = config["partition"]
         for key in ("partition", "account"):
             if config.get(key):
                 command.append("--" + key + "=" + config[key])
@@ -298,6 +464,9 @@ def run(req):
 def main(req):
     try:
         result = run(req)
+        if req["action"] == "status" and not req.get("accounting_only"):
+            config = req["config"]
+            queue_hints(result, config.get("partition"), config.get("trial_scope"))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         result = {"blocked": [str(exc)]}
     print(json.dumps(result, indent=2))
